@@ -1,0 +1,18 @@
+# Required workflow from lifinance/org-workflows. The check itself is an action in this repo, which target repos
+# may use through the repository's Actions access setting; a checkout of this repo would need a token they lack.
+name: bumpy-provenance
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  provenance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checked on the pull request
+        if: github.event_name == 'merge_group'
+        run: echo "Provenance was checked on the pull request."
+      - uses: lifinance/org-workflows/provenance@main
+        if: github.event_name == 'pull_request'
