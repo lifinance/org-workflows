@@ -44,6 +44,7 @@ function github(token, base = "https://api.github.com") {
     get: (path) => request("GET", path),
     post: (path, body) => request("POST", path, body),
     patch: (path, body) => request("PATCH", path, body),
+    delete: (path) => request("DELETE", path),
     async all(path, pick = (p) => p) {
       const out = [];
       let next = path + (path.includes("?") ? "&" : "?") + "per_page=100";
@@ -68,6 +69,14 @@ async function fileText(api, repo, path, ref) {
 }
 
 // src/provenance.ts
+var bumpyBot = (userId) => ({ login: BOT_LOGIN, email: `${userId}+${BOT_LOGIN}@users.noreply.github.com` });
+var commitOf = (c) => ({
+  sha: c.sha,
+  authorEmail: c.commit.author?.email ?? "",
+  committerEmail: c.commit.committer?.email ?? "",
+  authorLogin: c.author?.login ?? null,
+  verified: c.commit.verification?.verified === true
+});
 var LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "go.sum", "Cargo.lock"]);
 var VERSION_FILES = new Set(["go.mod", "Cargo.toml", ".nvmrc", ".node-version"]);
 var DOCKER = /^(Dockerfile|Containerfile)([.-].*)?$|\.(dockerfile|Dockerfile)$|^(docker-)?compose([.-].*)?\.ya?ml$/;
@@ -267,14 +276,8 @@ if (user.status !== 200 || typeof user.json?.id !== "number") {
   console.log(`::error::cannot resolve ${BOT_LOGIN} (${user.status}); provenance stays red until it can`);
   process.exit(1);
 }
-var bot = { login: BOT_LOGIN, email: `${user.json.id}+${BOT_LOGIN}@users.noreply.github.com` };
-var commits = (await api.all(`/repos/${repo}/pulls/${pr.number}/commits`)).map((c) => ({
-  sha: c.sha,
-  authorEmail: c.commit.author?.email ?? "",
-  committerEmail: c.commit.committer?.email ?? "",
-  authorLogin: c.author?.login ?? null,
-  verified: c.commit.verification?.verified === true
-}));
+var bot = bumpyBot(user.json.id);
+var commits = (await api.all(`/repos/${repo}/pulls/${pr.number}/commits`)).map(commitOf);
 var files = (await api.all(`/repos/${repo}/pulls/${pr.number}/files`)).map((f) => ({ filename: f.filename, status: f.status }));
 var change = async (f) => ({
   path: f.filename,
