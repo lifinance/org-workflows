@@ -1,5 +1,7 @@
 # Required workflow from lifinance/org-workflows. The check itself is an action in this repo, which target repos
 # may use through the repository's Actions access setting; a checkout of this repo would need a token they lack.
+# A ruleset runs it only on the default types of pull_request and merge_group, so a pull_request_review trigger would
+# be ignored: after approving, a person re-runs the check.
 name: bumpy-provenance
 on:
   pull_request:

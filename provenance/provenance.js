@@ -4,7 +4,6 @@ import { readFileSync } from "fs";
 
 // src/constants.ts
 var ORG = process.env.BUMPY_ORG ?? "lifinance";
-var MERGE_LEVELS = new Set(["bumps", "bumps_and_code", "mvp"]);
 var BRANCH_PREFIX = "bumpy/";
 var BOT_LOGIN = "lifi-bumpy[bot]";
 
@@ -44,6 +43,7 @@ function github(token, base = "https://api.github.com") {
     get: (path) => request("GET", path),
     post: (path, body) => request("POST", path, body),
     patch: (path, body) => request("PATCH", path, body),
+    delete: (path) => request("DELETE", path),
     async all(path, pick = (p) => p) {
       const out = [];
       let next = path + (path.includes("?") ? "&" : "?") + "per_page=100";
@@ -68,6 +68,35 @@ async function fileText(api, repo, path, ref) {
 }
 
 // src/provenance.ts
+var bumpyBot = (userId) => ({ login: BOT_LOGIN, email: `${userId}+${BOT_LOGIN}@users.noreply.github.com` });
+var commitOf = (c) => ({
+  sha: c.sha,
+  authorEmail: c.commit.author?.email ?? "",
+  committerEmail: c.commit.committer?.email ?? "",
+  authorLogin: c.author?.login ?? null,
+  verified: c.commit.verification?.verified === true
+});
+var WRITE_ROLES = new Set(["admin", "maintain", "write"]);
+var canWriteFrom = (p) => WRITE_ROLES.has(p?.role_name) || WRITE_ROLES.has(p?.permission);
+var reviewOf = (r, canWrite) => ({
+  id: r.id,
+  login: r.user?.login ?? "",
+  isBot: r.user?.type !== "User",
+  state: r.state,
+  commitId: r.commit_id ?? "",
+  submittedAt: r.submitted_at ?? "",
+  canWrite
+});
+async function listChanges(api, repo, baseSha, headSha) {
+  const out = { files: [], first: true };
+  const commits = await api.all(`/repos/${repo}/compare/${baseSha}...${headSha}`, (p) => {
+    if (out.first)
+      out.files = (p.files ?? []).map((f) => ({ filename: f.filename, status: f.status }));
+    out.first = false;
+    return p.commits ?? [];
+  });
+  return { commits: commits.map(commitOf), files: out.files };
+}
 var LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "go.sum", "Cargo.lock"]);
 var VERSION_FILES = new Set(["go.mod", "Cargo.toml", ".nvmrc", ".node-version"]);
 var DOCKER = /^(Dockerfile|Containerfile)([.-].*)?$|\.(dockerfile|Dockerfile)$|^(docker-)?compose([.-].*)?\.ya?ml$/;
@@ -208,41 +237,125 @@ function otherProblems(f) {
       problems.push(`${f.path}: removes a line that is not a version change: ${l.trim().slice(0, 120)}`);
   return problems;
 }
+var DECISIONS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+var isPerson = (r, bot) => !r.isBot && r.login !== bot.login && !r.login.endsWith("[bot]");
+function headApprovers(reviews, headSha, bot, baseChangedAt) {
+  if (!headSha)
+    return [];
+  const latest = new Map;
+  for (const r of [...reviews].sort((a, b) => a.id - b.id)) {
+    if (DECISIONS.has(r.state))
+      latest.set(r.login.toLowerCase(), r);
+  }
+  return [...latest.values()].filter((r) => approvesHead(r, headSha, bot, baseChangedAt) && r.canWrite).map((r) => r.login);
+}
+var approvesHead = (r, headSha, bot, baseChangedAt) => r.state === "APPROVED" && r.commitId === headSha && isPerson(r, bot) && Date.parse(r.submittedAt) > baseChangedAt;
+var BASE_CHANGES = new Set(["base_ref_changed", "automatic_base_change_succeeded"]);
+async function personApprovals(api, repo, prNumber, raw, headSha, bot) {
+  const warnings = [];
+  let baseChangedAt = Infinity;
+  try {
+    const events = await api.all(`/repos/${repo}/issues/${prNumber}/events`);
+    baseChangedAt = Math.max(0, ...events.filter((e) => BASE_CHANGES.has(e.event)).map((e) => Date.parse(e.created_at)));
+    if (Number.isNaN(baseChangedAt))
+      baseChangedAt = Infinity;
+  } catch (err) {
+    warnings.push(`cannot read when the base branch last changed (${err.message}); no approval counts`);
+  }
+  const canWrite = new Map;
+  for (const r of raw) {
+    const login = r.user?.login ?? "";
+    if (canWrite.has(login) || !approvesHead(reviewOf(r, false), headSha, bot, baseChangedAt))
+      continue;
+    let ok = false;
+    try {
+      const res = await api.get(`/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`);
+      if (res.status === 200)
+        ok = canWriteFrom(res.json);
+      else
+        warnings.push(`cannot read ${login}'s permission (${res.status}); their approval does not count`);
+    } catch (err) {
+      warnings.push(`cannot read ${login}'s permission (${err.message}); their approval does not count`);
+    }
+    canWrite.set(login, ok);
+  }
+  return { reviews: raw.map((r) => reviewOf(r, canWrite.get(r.user?.login ?? "") === true)), baseChangedAt, warnings };
+}
+async function baseMoved(api, repo, prNumber, baseRef) {
+  let res;
+  try {
+    res = await api.get(`/repos/${repo}/pulls/${prNumber}`);
+  } catch (err) {
+    return `cannot read the PR's current base (${err.message}); no approval counts`;
+  }
+  const live = res.json?.base?.ref;
+  if (res.status !== 200 || typeof live !== "string")
+    return `cannot read the PR's current base (${res.status}); no approval counts`;
+  return live === baseRef ? null : `the PR's base changed since this run's event: retarget to ${baseRef}, approve again and re-run`;
+}
+async function decideProvenance(api, repo, prNumber, baseRef, input) {
+  const first = checkProvenance({ ...input, reviews: [], baseChangedAt: 0 });
+  if (first.ok)
+    return { result: first, warnings: [] };
+  let raw;
+  try {
+    raw = await api.all(`/repos/${repo}/pulls/${prNumber}/reviews`);
+  } catch (err) {
+    return { result: first, warnings: [`cannot read the reviews (${err.message}); no approval counts`] };
+  }
+  const moved = await baseMoved(api, repo, prNumber, baseRef);
+  if (moved)
+    return { result: { ...first, problems: [...first.problems, moved] }, warnings: [] };
+  const { reviews, baseChangedAt, warnings } = await personApprovals(api, repo, prNumber, raw, input.headSha, input.bot);
+  return { result: checkProvenance({ ...input, reviews, baseChangedAt }), warnings };
+}
 function checkProvenance(input) {
   const problems = [];
   const e = input.expected;
-  if (e && (input.commits.length !== e.commits || input.files.length !== e.files)) {
-    problems.push(`the API listed ${input.commits.length} of ${e.commits} commits and ${input.files.length} of ${e.files} files; rerun the check, or a person checks a PR this large`);
+  if (e && input.commits.length !== e.commits) {
+    problems.push(`the API listed ${input.commits.length} of ${e.commits} commits; rerun the check, or a person checks a PR this large`);
+  }
+  const last = input.commits.at(-1)?.sha;
+  if (last !== input.headSha) {
+    problems.push(`the listed commits end at ${last?.slice(0, 7) ?? "nothing"}, not head commit ${input.headSha.slice(0, 7)}; rerun the check`);
   }
   for (const c of input.commits) {
     if (claimsBumpy(c, input.bot) && !isBumpys(c, input.bot)) {
       problems.push(`commit ${c.sha.slice(0, 7)} claims to be Bumpy's but is not a verified commit by Bumpy's App`);
     }
   }
-  if (!input.headRef.startsWith(BRANCH_PREFIX)) {
+  const onBumpyBranch = input.headRef.startsWith(BRANCH_PREFIX);
+  if (!onBumpyBranch) {
     if (input.prAuthor === input.bot.login)
       problems.push(`Bumpy's App opened this PR from ${input.headRef}, outside ${BRANCH_PREFIX}`);
     for (const c of input.commits) {
       if (isBumpys(c, input.bot))
         problems.push(`commit ${c.sha.slice(0, 7)} is Bumpy's, on ${input.headRef}, outside ${BRANCH_PREFIX}`);
     }
-    return { ok: problems.length === 0, problems, bumpyOnly: false };
   }
-  const bumpyOnly = input.commits.length > 0 && input.commits.every((c) => isBumpys(c, input.bot));
+  const bumpyOnly = onBumpyBranch && input.commits.length > 0 && input.commits.every((c) => isBumpys(c, input.bot));
+  const content = [];
   if (bumpyOnly) {
+    if (e && input.files.length !== e.files)
+      content.push(`the API listed ${input.files.length} of ${e.files} files; a person checks a PR this large`);
     const submodules = new Set(input.submodulePaths);
     for (const f of input.files) {
       const b = base(f.filename);
       if (f.status === "removed" || f.status === "renamed")
-        problems.push(`${f.filename}: ${f.status}`);
+        content.push(`${f.filename}: ${f.status}`);
       else if (b !== "package.json" && !LOCKFILES.has(b) && !isTokenFile(f.filename) && !submodules.has(f.filename)) {
-        problems.push(`${f.filename}: not a manifest or lock file`);
+        content.push(`${f.filename}: not a manifest or lock file`);
       }
     }
     for (const m of input.manifests)
-      problems.push(...manifestProblems(m));
+      content.push(...manifestProblems(m));
     for (const o of input.others)
-      problems.push(...otherProblems(o));
+      content.push(...otherProblems(o));
+  }
+  if ((!bumpyOnly || content.length > 0) && headApprovers(input.reviews, input.headSha, input.bot, input.baseChangedAt).length === 0) {
+    problems.push(...content);
+    const why = bumpyOnly ? "Bumpy's commits change more than versions" : onBumpyBranch ? `a commit on this ${BRANCH_PREFIX} branch is not a verified Bumpy commit` : `this PR is not a Bumpy version bump`;
+    problems.push(`${why}, and no person with write access has approved head commit ${input.headSha.slice(0, 7)}${Number.isFinite(input.baseChangedAt) && input.baseChangedAt > 0 ? " since the base branch last changed" : ""}: a person must approve the head commit, then re-run this check`);
   }
   return { ok: problems.length === 0, problems, bumpyOnly };
 }
@@ -267,15 +380,8 @@ if (user.status !== 200 || typeof user.json?.id !== "number") {
   console.log(`::error::cannot resolve ${BOT_LOGIN} (${user.status}); provenance stays red until it can`);
   process.exit(1);
 }
-var bot = { login: BOT_LOGIN, email: `${user.json.id}+${BOT_LOGIN}@users.noreply.github.com` };
-var commits = (await api.all(`/repos/${repo}/pulls/${pr.number}/commits`)).map((c) => ({
-  sha: c.sha,
-  authorEmail: c.commit.author?.email ?? "",
-  committerEmail: c.commit.committer?.email ?? "",
-  authorLogin: c.author?.login ?? null,
-  verified: c.commit.verification?.verified === true
-}));
-var files = (await api.all(`/repos/${repo}/pulls/${pr.number}/files`)).map((f) => ({ filename: f.filename, status: f.status }));
+var bot = bumpyBot(user.json.id);
+var { commits, files } = await listChanges(api, repo, pr.base.sha, pr.head.sha);
 var change = async (f) => ({
   path: f.filename,
   base: f.status === "added" ? null : await fileText(api, repo, f.filename, pr.base.sha),
@@ -291,8 +397,9 @@ for (const f of files) {
 }
 var gitmodules = await fileText(api, repo, ".gitmodules", pr.base.sha) ?? "";
 var submodulePaths = [...gitmodules.matchAll(/^\s*path\s*=\s*(.+?)\s*$/gm)].map((m) => m[1]);
-var result = checkProvenance({
+var { result, warnings } = await decideProvenance(api, repo, pr.number, pr.base.ref, {
   headRef: pr.head.ref,
+  headSha: pr.head.sha,
   prAuthor: pr.user?.login ?? "",
   bot,
   commits,
@@ -302,6 +409,8 @@ var result = checkProvenance({
   submodulePaths,
   expected: { commits: pr.commits, files: pr.changed_files }
 });
+for (const w of warnings)
+  console.log(`::warning::${w}`);
 for (const p of result.problems)
   console.log(`::error::${p}`);
 console.log(result.ok ? "provenance ok" : `provenance red: ${result.problems.length} problems`);
