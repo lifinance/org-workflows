@@ -28,5 +28,5 @@ installed. Then copy that repo's `org-workflows/` folder here unchanged.
 
 - The guard must never fail a check: every step that can fail stays `continue-on-error` and the findings only comment.
 - Never edit `malware-check/lockfile-guard.js` or `provenance/provenance.js` by hand: they are bundles.
-- Pin every third-party action to a full commit SHA. Keep workflow `permissions` at `contents: read`.
+- Pin every third-party action to a full commit SHA. Keep workflow `permissions` at `contents: read`; only the guard job also has `pull-requests: write`, to comment.
 - Workflow and action paths are referenced by the org ruleset; renaming one turns every covered PR red.
