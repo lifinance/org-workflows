@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+# The guard's verdict and comment for a base and a head commit.
+
+set -euo pipefail
+shopt -s inherit_errexit nullglob
+
+# shellcheck source=tests/agent-docs-guard/lib.sh
+source "${BASH_SOURCE[0]%/*}/lib.sh"
+
+TMP="$(mktemp -d)"
+trap 'rm -rf -- "$TMP"' EXIT
+install_guard "$TMP/guard"
+
+run_check() {
+  (cd "$1" && REPO="${REPO:-lifinance/example}" HEAD_SHA="$2" \
+    BUDGET_OVERRIDES='{ "lifinance/lifi-infrastructure": 16384 }' GUIDE_URL=https://example.com/guide \
+    node "$TMP/guard/guard.ts" check "$TMP/result.json")
+  { read -r STATUS; BODY="$(cat)"; } < <(jq -r '.status, .body' "$TMP/result.json")
+}
+
+# scenario <name> <base setup> <head change>: each step is a command run inside the repository
+scenario() {
+  local repo="$TMP/$1"
+  new_repo "$repo"
+  (cd "$repo" && "$2")
+  commit_all "$repo" > /dev/null
+  (cd "$repo" && "$3")
+  run_check "$repo" "$(commit_all "$repo")"
+}
+
+# merged <name> <setup> <PR change> <base change>: the base moves on after the branch is cut, then the
+# PR is merged onto it, as GitHub builds the pull_request merge commit
+merged() {
+  local repo="$TMP/$1"
+  new_repo "$repo"
+  (cd "$repo" && "$2")
+  commit_all "$repo" > /dev/null
+  git -C "$repo" checkout -q -b pr
+  (cd "$repo" && "$3")
+  commit_all "$repo" > /dev/null
+  git -C "$repo" checkout -q -
+  (cd "$repo" && "$4")
+  commit_all "$repo" > /dev/null
+  git -C "$repo" merge -q --no-ff --no-edit pr
+  run_check "$repo" "$(git -C "$repo" rev-parse HEAD)"
+}
+
+big() {
+  {
+    printf '# Repo\n\n## Deploy\n'
+    repeat $(($1 - 300))
+    printf '## Tests\n'
+    repeat 273
+  } > AGENTS.md
+}
+
+with_sub() { big 1000; mkdir sub; }
+
+big_8135() { big 8135; }
+big_8405() { big 8405; }
+scenario grows-over big_8135 big_8405
+[[ "$STATUS" == findings ]] || fail "growing over budget: $STATUS"
+[[ "$BODY" == *"grow from 8,135 B to 8,405 B: 213 B over this repo's 8,192 B budget"* ]] || fail "bytes over: $BODY"
+[[ "$BODY" == *"<code>AGENTS.md</code> › Deploy: 8,"* ]] || fail "largest section: $BODY"
+[[ "$BODY" == *"(https://example.com/guide)"* ]] || fail "guide link: $BODY"
+
+big_with_ops() { big 7000; mkdir docs; repeat 1500 > docs/ops.md; }
+import_ops() { printf '@docs/ops.md\n' >> AGENTS.md; }
+scenario import-pushes-over big_with_ops import_ops
+[[ "$STATUS" == findings && "$BODY" == *"<code>docs/ops.md</code> 1,500 B (imported)"* ]] ||
+  fail "an @ import counts toward the budget: $STATUS $BODY"
+
+big_7000() { big 7000; }
+big_7600() { big 7600; }
+scenario soft big_7000 big_7600
+[[ "$STATUS" == note && "$BODY" == *"grow to 7,600 B, 592 B left of this repo's 8,192 B budget"* ]] ||
+  fail "soft note above 7,500 B: $STATUS $BODY"
+
+big_7400() { big 7400; }
+scenario below-soft big_7000 big_7400
+[[ "$STATUS" == clean ]] || fail "no note below 7,500 B: $STATUS"
+
+big_9000() { big 9000; }
+big_8800() { big 8800; }
+scenario over-but-shrinking big_9000 big_8800
+[[ "$STATUS" == clean && "$BODY" == *"no larger than at base"* ]] || fail "shrinking but still over: $STATUS $BODY"
+
+big_12000() { big 12000; }
+REPO=lifinance/lifi-infrastructure scenario override big_9000 big_12000
+[[ "$STATUS" == clean && "$BODY" == *"16,384 B budget"* ]] || fail "per-repo override: $STATUS $BODY"
+
+big_15500() { big 15500; }
+REPO=lifinance/lifi-infrastructure scenario override-soft big_9000 big_15500
+[[ "$STATUS" == note ]] || fail "soft note scales with the override: $STATUS"
+
+big_1000() { big 1000; }
+add_claudes() { mkdir -p "apps/a<b>@team" docs; echo x > "apps/a<b>@team/CLAUDE.md"; echo y > docs/Claude.md; }
+scenario claude-added big_1000 add_claudes
+[[ "$STATUS" == findings ]] || fail "added CLAUDE.md: $STATUS"
+[[ "$BODY" == *"<code>apps/a&lt;b&gt;&#64;team/CLAUDE.md</code>"* && "$BODY" == *"<code>docs/Claude.md</code>"* ]] ||
+  fail "every added CLAUDE.md in any case, escaped: $BODY"
+
+with_sub_agents() { with_sub; echo x > sub/AGENTS.md; }
+link_both() { ln -s AGENTS.md CLAUDE.md; ln -s AGENTS.md sub/CLAUDE.md; }
+scenario claude-link with_sub_agents link_both
+[[ "$STATUS" == findings && "$BODY" == *"adds <code>CLAUDE.md</code>, <code>sub/CLAUDE.md</code>, a link to the"* ]] ||
+  fail "a CLAUDE.md link to the AGENTS.md beside it is a finding: $STATUS $BODY"
+
+link_parent() { ln -s ../AGENTS.md sub/CLAUDE.md; }
+scenario claude-link-elsewhere with_sub link_parent
+[[ "$STATUS" == findings && "$BODY" == *"adds <code>sub/CLAUDE.md</code>. Agent"* ]] ||
+  fail "a CLAUDE.md link to another directory's AGENTS.md is a finding: $STATUS $BODY"
+
+with_claude_in_a() { big 1000; mkdir a; echo x > a/CLAUDE.md; }
+move_a() { git mv a b; }
+scenario claude-renamed with_claude_in_a move_a
+[[ "$STATUS" != findings ]] || fail "a moved CLAUDE.md is not a new one: $STATUS $BODY"
+
+move_a_and_copy() { git mv a b; mkdir c; echo x > c/CLAUDE.md; }
+scenario claude-moved-and-copied with_claude_in_a move_a_and_copy
+[[ "$STATUS" == findings && "$BODY" == *"adds <code>c/CLAUDE.md</code>. Agent"* ]] ||
+  fail "one removal excuses only one addition: $STATUS $BODY"
+
+with_stub_package() { big 1000; mkdir -p pkgs/a; repeat 200 > pkgs/a/AGENTS.md; echo @AGENTS.md > pkgs/a/CLAUDE.md; }
+swap_package() { git rm -rq pkgs/a; mkdir -p pkgs/c; echo c > pkgs/c/AGENTS.md; echo @AGENTS.md > pkgs/c/CLAUDE.md; }
+scenario claude-stub-new-package with_stub_package swap_package
+[[ "$STATUS" == findings && "$BODY" == *"adds <code>pkgs/c/CLAUDE.md</code>. Agent"* ]] ||
+  fail "a stub beside a different AGENTS.md is not a move: $STATUS $BODY"
+
+move_package() { git mv pkgs/a pkgs/b; }
+scenario claude-stub-package-renamed with_stub_package move_package
+[[ "$STATUS" != findings ]] || fail "a renamed package keeps its CLAUDE.md: $STATUS $BODY"
+
+rename_and_edit_package() { git mv pkgs/a pkgs/b; echo more >> pkgs/b/AGENTS.md; }
+scenario claude-stub-package-renamed-edited with_stub_package rename_and_edit_package
+[[ "$STATUS" != findings ]] || fail "a renamed package keeps its CLAUDE.md when its AGENTS.md changes too: $STATUS $BODY"
+
+move_package_and_copy_agents() { git mv pkgs/a pkgs/z; mkdir c; cp pkgs/z/AGENTS.md c/AGENTS.md; }
+scenario claude-stub-package-renamed-agents-copied with_stub_package move_package_and_copy_agents
+[[ "$STATUS" != findings ]] || fail "a renamed package keeps its CLAUDE.md when its AGENTS.md is copied elsewhere: $STATUS $BODY"
+
+with_stub_package_and_single() { with_stub_package; mkdir single; echo @AGENTS.md > single/CLAUDE.md; }
+move_both_single_first() { git mv pkgs/a pkgs/z; git mv single pkgs/c; }
+move_both_package_first() { git mv pkgs/a pkgs/b; git mv single pkgs/y; }
+for order in single_first package_first; do
+  scenario "claude-two-stubs-moved-$order" with_stub_package_and_single "move_both_$order"
+  [[ "$STATUS" != findings ]] || fail "two moved stubs pair up whatever the path order ($order): $STATUS $BODY"
+done
+
+with_two_templated() { big 1000; mkdir a b; echo same > a/AGENTS.md; echo same > b/AGENTS.md; echo @AGENTS.md > a/CLAUDE.md; }
+stub_to_b() { git mv a/CLAUDE.md b/CLAUDE.md; }
+scenario claude-stub-to-twin with_two_templated stub_to_b
+[[ "$STATUS" == findings && "$BODY" == *"adds <code>b/CLAUDE.md</code>. Agent"* ]] ||
+  fail "a stub moved beside another AGENTS.md shadows it: $STATUS $BODY"
+
+with_stub_package_a() { big 1000; mkdir a; echo '# Package a' > a/AGENTS.md; echo @AGENTS.md > a/CLAUDE.md; }
+move_pair_and_fill_a() {
+  mkdir z
+  git mv a/CLAUDE.md z/CLAUDE.md
+  git mv a/AGENTS.md z/AGENTS.md
+  mkdir a/AGENTS.md
+  echo '# Generated docs' > a/AGENTS.md/README.md
+}
+scenario claude-pair-moved-directory-takes-old-path with_stub_package_a move_pair_and_fill_a
+[[ "$STATUS" != findings ]] ||
+  fail "a moved pair is not new when a directory takes the old AGENTS.md path: $STATUS $BODY"
+
+with_similar_packages() {
+  big 1000
+  mkdir a b
+  {
+    printf '# Package instructions\n\n'
+    for section in Build Test Release Troubleshooting; do
+      printf '## %s\nFollow the handbook for %s.\n\n' "$section" "$section"
+    done
+    printf 'Package owner: team alpha\n'
+  } > a/AGENTS.md
+  sed 's/team alpha/team bravo/' a/AGENTS.md > b/AGENTS.md
+  echo @AGENTS.md > a/CLAUDE.md
+}
+move_similar_packages_and_stub() {
+  mkdir z
+  git mv a z/alpha
+  git mv b z/bravo
+  git mv z/alpha/CLAUDE.md z/bravo/CLAUDE.md
+}
+scenario claude-stub-to-similar-sibling with_similar_packages move_similar_packages_and_stub
+[[ "$STATUS" == findings && "$BODY" == *"adds <code>z/bravo/CLAUDE.md</code>. Agent"* ]] ||
+  fail "a stub landing beside a similar package's own moved AGENTS.md shadows it: $STATUS $BODY"
+
+away_from_agents() { mkdir -p b; git mv pkgs/a/CLAUDE.md b/CLAUDE.md; }
+scenario claude-moved-away with_stub_package away_from_agents
+[[ "$STATUS" != findings ]] || fail "a CLAUDE.md moved where no AGENTS.md is shadows nothing new: $STATUS $BODY"
+
+move_a_to_root() { git mv a/CLAUDE.md CLAUDE.md; }
+scenario claude-moved-beside-agents with_claude_in_a move_a_to_root
+[[ "$STATUS" == findings && "$BODY" == *"adds <code>CLAUDE.md</code>. Agent"* ]] ||
+  fail "a CLAUDE.md moved beside an AGENTS.md shadows it: $STATUS $BODY"
+
+link_missing() { ln -s AGENTS.md sub/CLAUDE.md; }
+scenario claude-link-dangling with_sub link_missing
+[[ "$STATUS" == findings && "$BODY" == *"adds <code>sub/CLAUDE.md</code>. Agent"* ]] ||
+  fail "a CLAUDE.md link to a missing AGENTS.md is a finding: $STATUS $BODY"
+
+with_claude() { big 1000; echo x > CLAUDE.md; }
+touch_readme() { echo more > README.md; }
+remove_claude() { git rm -q CLAUDE.md; }
+merged base-deleted-claude with_claude touch_readme remove_claude
+[[ "$STATUS" != findings ]] || fail "a CLAUDE.md the base deleted is not this PR's: $STATUS $BODY"
+
+with_two_imports() {
+  big 4000
+  mkdir docs
+  repeat 100 > docs/a.md
+  repeat 100 > docs/b.md
+  printf '@docs/a.md\n@docs/b.md\n' >> AGENTS.md
+}
+grow_b() { repeat 2100 > docs/b.md; }
+grow_a() { repeat 3100 > docs/a.md; }
+merged base-grew with_two_imports grow_b grow_a
+[[ "$STATUS" == findings && "$BODY" == *"grow from 7,222 B to 9,222 B"* ]] ||
+  fail "the PR's growth on top of the moved base crosses the budget: $STATUS $BODY"
+
+with_link_in_a() { big 1000; mkdir a b; echo x > b/AGENTS.md; ln -s AGENTS.md a/CLAUDE.md; }
+move_link_to_b() { git mv a/CLAUDE.md b/cLaUdE.md; }
+scenario claude-link-moved with_link_in_a move_link_to_b
+[[ "$STATUS" == findings && "$BODY" == *"<code>b/cLaUdE.md</code>"* ]] || fail "a moved link points somewhere new: $STATUS $BODY"
+
+break_agents() { rm AGENTS.md; ln -s missing.md AGENTS.md; }
+scenario agents-unreadable big_9000 break_agents
+[[ "$STATUS" == findings && "$BODY" == *"unreadable"* ]] || fail "a dangling root AGENTS.md is a finding: $STATUS $BODY"
+
+with_broken_agents() { big 1000; rm AGENTS.md; ln -s missing.md AGENTS.md; }
+drop_agents() { rm AGENTS.md; }
+scenario agents-broken-deleted with_broken_agents drop_agents
+[[ "$STATUS" == findings && "$BODY" == *"deletes the root"* ]] || fail "deleting a broken root AGENTS.md is a finding: $STATUS $BODY"
+
+with_claude_file() { big 1000; mkdir a; printf 'AGENTS.md' > a/CLAUDE.md; }
+file_to_link() { git rm -q a/CLAUDE.md; mkdir b; echo x > b/AGENTS.md; ln -s AGENTS.md b/CLAUDE.md; }
+scenario claude-file-to-link with_claude_file file_to_link
+[[ "$STATUS" == findings && "$BODY" == *"<code>b/CLAUDE.md</code>"* ]] || fail "a new link is never a moved file: $STATUS $BODY"
+
+emoji_heading() { big 8135; printf '## %s🚀🚀🚀\n' "$(repeat 99 | head -c 98)" >> AGENTS.md; }
+scenario emoji-heading big_8135 emoji_heading
+[[ "$STATUS" == findings && "$BODY" == *"x🚀…"* ]] || fail "a heading is cut between characters: $STATUS $BODY"
+
+grow_and_add_claude() { big 7600; mkdir sub; echo x > sub/Claude.md; }
+scenario soft-with-claude big_7000 grow_and_add_claude
+[[ "$STATUS" == findings && "$BODY" == *"592 B left"* ]] || fail "a new CLAUDE.md keeps the soft note: $STATUS $BODY"
+
+long_heading() { big 8135; printf '## %s\n' "$(repeat 300)" >> AGENTS.md; }
+scenario long-heading big_8135 long_heading
+[[ "$BODY" != *"$(repeat 150)"* && "$BODY" == *"$(repeat 100 | head -c 99)…"* ]] || fail "a long heading is cut: $BODY"
+
+url_heading() { big 8300; printf '## See https://evil.example and www.evil.example\n' >> AGENTS.md; }
+scenario url-heading big_8135 url_heading
+[[ "$STATUS" == findings && "$BODY" == *$'See https:\u200b//evil.example and www\u200b.evil.example:'* ]] ||
+  fail "a URL in a heading must not autolink: $BODY"
+
+edit_claude() { echo y >> CLAUDE.md; }
+scenario claude-kept with_claude edit_claude
+[[ "$STATUS" != findings ]] || fail "an existing CLAUDE.md is not new: $STATUS"
+
+remove_agents() { rm AGENTS.md; }
+scenario agents-deleted big_1000 remove_agents
+[[ "$STATUS" == findings && "$BODY" == *"deletes the root \`AGENTS.md\`"* ]] || fail "deleted AGENTS.md: $STATUS $BODY"
+
+readme() { echo readme > README.md; }
+grow_readme() { echo more >> README.md; }
+scenario no-docs readme grow_readme
+[[ "$STATUS" == findings && "$BODY" == *"no readable root \`AGENTS.md\`"* ]] || fail "a repo without a root AGENTS.md: $STATUS $BODY"
+[[ "$BODY" != *"deletes the root"* ]] || fail "missing is not deleted: $BODY"
+
+break_link() { ln -s nowhere AGENTS.md; }
+scenario broken-link readme break_link
+[[ "$STATUS" == findings && "$BODY" == *"no readable root \`AGENTS.md\`"* ]] || fail "a broken AGENTS.md link counts as missing: $STATUS $BODY"
+
+edit_readme() { echo more >> README.md; }
+with_legacy_claude() { big 1000; echo x > CLAUDE.md; }
+scenario claude-remains with_legacy_claude edit_readme
+[[ "$STATUS" == note && "$BODY" == *"still has <code>CLAUDE.md</code>"* ]] || fail "an existing CLAUDE.md is a note: $STATUS $BODY"
+
+# an unknown commit is an error, never a clean result
+if (cd "$TMP/no-docs" && HEAD_SHA=0000000000000000000000000000000000000000 \
+  node "$TMP/guard/guard.ts" check "$TMP/error.json" 2> /dev/null); then
+  fail "an unreadable base must fail the count"
+fi
+[[ ! -e "$TMP/error.json" ]] || fail "a failed count must not write a result"
+
+# comment step: a first clean run has nothing to resolve, so its summary must not say "Resolved"
+mkdir -p "$TMP/bin"
+printf '#!/usr/bin/env bash\necho "[]"\n' > "$TMP/bin/gh"
+chmod +x "$TMP/bin/gh"
+yq -r '.jobs.agent-docs.steps[] | select(.name == "Comment on the PR") | .run' "$WORKFLOW" > "$TMP/comment.sh"
+[[ -s "$TMP/comment.sh" ]] || fail "no comment step"
+jq -n '{ status: "clean", summary: "1 B at head", body: "### Agent docs check\n\nResolved: no new" }' > "$TMP/clean.json"
+: > "$TMP/summary.md"
+PATH="$TMP/bin:$PATH" RESULT="$TMP/clean.json" RUNNER_TEMP="$TMP" GITHUB_STEP_SUMMARY="$TMP/summary.md" \
+  MARKER='<!-- agent-docs-guard -->' REPO=lifinance/example PR=1 bash "$TMP/comment.sh" > /dev/null
+[[ "$(cat "$TMP/summary.md")" == *"No findings: 1 B at head."* && "$(cat "$TMP/summary.md")" != *Resolved* ]] ||
+  fail "a first clean run's summary: $(cat "$TMP/summary.md")"
+
+printf 'test-check: ok\n'

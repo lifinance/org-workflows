@@ -1,0 +1,276 @@
+{
+  "agents_is_symlink": {
+    "files": [
+      {
+        "bytes": 19,
+        "depth": 0,
+        "path": "docs/AGENTS.md"
+      },
+      {
+        "bytes": 6,
+        "depth": 1,
+        "path": "docs/extra.md"
+      }
+    ],
+    "total": 25
+  },
+  "agents_only": {
+    "files": [
+      {
+        "bytes": 62,
+        "depth": 0,
+        "path": "AGENTS.md"
+      }
+    ],
+    "total": 62
+  },
+  "claude_imports_agents": {
+    "files": [
+      {
+        "bytes": 22,
+        "depth": 0,
+        "path": "AGENTS.md"
+      },
+      {
+        "bytes": 11,
+        "depth": 0,
+        "path": "CLAUDE.md"
+      }
+    ],
+    "total": 33
+  },
+  "claude_symlink": {
+    "files": [
+      {
+        "bytes": 22,
+        "depth": 0,
+        "path": "AGENTS.md"
+      }
+    ],
+    "total": 22
+  },
+  "cycle": {
+    "files": [
+      {
+        "bytes": 6,
+        "depth": 0,
+        "path": "AGENTS.md"
+      },
+      {
+        "bytes": 8,
+        "depth": 1,
+        "path": "a.md"
+      },
+      {
+        "bytes": 19,
+        "depth": 2,
+        "path": "b.md"
+      }
+    ],
+    "total": 33
+  },
+  "emphasis_and_lists": {
+    "files": [
+      {
+        "bytes": 128,
+        "depth": 0,
+        "path": "AGENTS.md"
+      },
+      {
+        "bytes": 4,
+        "depth": 1,
+        "path": "docs/em.md"
+      },
+      {
+        "bytes": 4,
+        "depth": 1,
+        "path": "docs/list.md"
+      },
+      {
+        "bytes": 4,
+        "depth": 1,
+        "path": "docs/quote.md"
+      },
+      {
+        "bytes": 4,
+        "depth": 1,
+        "path": "docs/table.md"
+      }
+    ],
+    "total": 144
+  },
+  "encodings": {
+    "files": [
+      {
+        "bytes": 58,
+        "depth": 0,
+        "path": "AGENTS.md"
+      },
+      {
+        "bytes": 21,
+        "depth": 0,
+        "path": "CLAUDE.md"
+      }
+    ],
+    "total": 79
+  },
+  "fragments_and_spaces": {
+    "files": [
+      {
+        "bytes": 48,
+        "depth": 0,
+        "path": "AGENTS.md"
+      },
+      {
+        "bytes": 9,
+        "depth": 1,
+        "path": "docs/frag.md"
+      },
+      {
+        "bytes": 7,
+        "depth": 1,
+        "path": "docs/my file.md"
+      }
+    ],
+    "total": 64
+  },
+  "none": {
+    "files": [],
+    "total": 0
+  },
+  "not_imports": {
+    "files": [
+      {
+        "bytes": 365,
+        "depth": 0,
+        "path": "AGENTS.md"
+      },
+      {
+        "bytes": 10,
+        "depth": 1,
+        "path": "docs/escaped.md"
+      },
+      {
+        "bytes": 7,
+        "depth": 1,
+        "path": "docs/bare.md"
+      }
+    ],
+    "total": 382
+  },
+  "outside": {
+    "files": [
+      {
+        "bytes": 51,
+        "depth": 0,
+        "path": "AGENTS.md"
+      }
+    ],
+    "total": 51
+  },
+  "over_budget": {
+    "files": [
+      {
+        "bytes": 8324,
+        "depth": 0,
+        "path": "AGENTS.md"
+      }
+    ],
+    "total": 8324
+  },
+  "symlinked_dir": {
+    "files": [
+      {
+        "bytes": 50,
+        "depth": 0,
+        "path": "AGENTS.md"
+      },
+      {
+        "bytes": 26,
+        "depth": 1,
+        "path": "real/hop.md"
+      }
+    ],
+    "total": 76
+  },
+  "symlinks": {
+    "files": [
+      {
+        "bytes": 101,
+        "depth": 0,
+        "path": "AGENTS.md"
+      },
+      {
+        "bytes": 18,
+        "depth": 1,
+        "path": "docs/real.md"
+      }
+    ],
+    "total": 119
+  },
+  "too_deep": {
+    "files": [
+      {
+        "bytes": 8,
+        "depth": 0,
+        "path": "AGENTS.md"
+      },
+      {
+        "bytes": 14,
+        "depth": 1,
+        "path": "d/1.md"
+      },
+      {
+        "bytes": 14,
+        "depth": 2,
+        "path": "d/2.md"
+      },
+      {
+        "bytes": 14,
+        "depth": 3,
+        "path": "d/3.md"
+      },
+      {
+        "bytes": 14,
+        "depth": 4,
+        "path": "d/4.md"
+      },
+      {
+        "bytes": 14,
+        "depth": 5,
+        "path": "d/5.md"
+      }
+    ],
+    "total": 78
+  },
+  "two_roots_chain": {
+    "files": [
+      {
+        "bytes": 35,
+        "depth": 0,
+        "path": "AGENTS.md"
+      },
+      {
+        "bytes": 44,
+        "depth": 0,
+        "path": "CLAUDE.md"
+      },
+      {
+        "bytes": 16,
+        "depth": 1,
+        "path": "docs/a.md"
+      },
+      {
+        "bytes": 29,
+        "depth": 1,
+        "path": "docs/b.md"
+      },
+      {
+        "bytes": 33,
+        "depth": 2,
+        "path": "docs/deep/c.md"
+      }
+    ],
+    "total": 157
+  }
+}

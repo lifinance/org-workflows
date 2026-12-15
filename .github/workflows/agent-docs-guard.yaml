@@ -1,0 +1,1121 @@
+name: Agent docs guard
+
+# Attached to every repository by an org ruleset ("require workflows to pass"), so it runs in the
+# context of the PR's repository. It only comments: every step that could fail is continue-on-error
+# and the job succeeds, so the ruleset can never block a merge through it. Only a runner failure before
+# the first step ("Set up job") can still turn it red. A fork PR gets a read-only token, so it sees the
+# result in the step summary and log only, not as a comment. Dependabot PRs get a read-only token too.
+#
+# The guard is one self-contained file because a ruleset workflow runs in the PR's repository, where
+# the scripts of the repository that defines it are not checked out.
+
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened, edited ]
+  merge_group:
+    types: [ checks_requested ]
+
+permissions: { }
+
+# a newer run on the same PR supersedes an older one, so an older count never overwrites a newer comment;
+# a title or body edit runs nothing, so it gets its own group and never cancels a real run
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{
+    github.event.action == 'edited' && github.event.changes.base == null && format('-edit-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  agent-docs:
+    # edited fires on title and body edits too; only a new base branch changes the count
+    if: github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    # well above the step timeouts below: a job timeout would fail the check, a step timeout cannot
+    timeout-minutes: 30
+    env:
+      MARKER: "<!-- agent-docs-guard -->"
+    steps:
+      # The merge commit against the current base tip and its first parent: a change that landed on the base after
+      # the branch was cut is in both, so it never reads as this PR's. blob:none keeps big repositories cheap.
+      - name: Fetch the PR merge commit and its base
+        id: fetch
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: /AGENTS.md
+          sparse-checkout-cone-mode: false
+          path: repo
+
+      - name: Set up Node
+        id: node
+        if: steps.fetch.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Count agent docs at base and head
+        id: count
+        if: steps.node.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 8
+        working-directory: repo
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+          # the docs.budget max_kb overrides of ai-readiness repos.yaml, in bytes
+          BUDGET_OVERRIDES: '{ "lifinance/lifi-infrastructure": 16384 }'
+          GUIDE_URL: https://github.com/lifinance/ai-readiness/blob/main/standard/STANDARD.md
+        run: |
+          set -euo pipefail
+          guard="$RUNNER_TEMP/agent-docs-guard"
+          mkdir -p "$guard"
+          cat > "$guard/package.json" <<'PACKAGE_JSON'
+          {
+            "name": "agent-docs-guard",
+            "private": true,
+            "type": "module",
+            "dependencies": {
+              "mdast-util-from-markdown": "2.1.0"
+            }
+          }
+          PACKAGE_JSON
+          cat > "$guard/package-lock.json" <<'PACKAGE_LOCK'
+          {
+            "name": "agent-docs-guard",
+            "lockfileVersion": 3,
+            "requires": true,
+            "packages": {
+              "": {
+                "name": "agent-docs-guard",
+                "dependencies": {
+                  "mdast-util-from-markdown": "2.1.0"
+                }
+              },
+              "node_modules/@types/debug": {
+                "version": "4.1.13",
+                "resolved": "https://registry.npmjs.org/@types/debug/-/debug-4.1.13.tgz",
+                "integrity": "sha512-KSVgmQmzMwPlmtljOomayoR89W4FynCAi3E8PPs7vmDVPe84hT+vGPKkJfThkmXs0x0jAaa9U8uW8bbfyS2fWw==",
+                "license": "MIT",
+                "dependencies": {
+                  "@types/ms": "*"
+                }
+              },
+              "node_modules/@types/mdast": {
+                "version": "4.0.4",
+                "resolved": "https://registry.npmjs.org/@types/mdast/-/mdast-4.0.4.tgz",
+                "integrity": "sha512-kGaNbPh1k7AFzgpud/gMdvIm5xuECykRR+JnWKQno9TAXVa6WIVCGTPvYGekIDL4uwCZQSYbUxNBSb1aUo79oA==",
+                "license": "MIT",
+                "dependencies": {
+                  "@types/unist": "*"
+                }
+              },
+              "node_modules/@types/ms": {
+                "version": "2.1.0",
+                "resolved": "https://registry.npmjs.org/@types/ms/-/ms-2.1.0.tgz",
+                "integrity": "sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA==",
+                "license": "MIT"
+              },
+              "node_modules/@types/unist": {
+                "version": "3.0.3",
+                "resolved": "https://registry.npmjs.org/@types/unist/-/unist-3.0.3.tgz",
+                "integrity": "sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==",
+                "license": "MIT"
+              },
+              "node_modules/character-entities": {
+                "version": "2.0.2",
+                "resolved": "https://registry.npmjs.org/character-entities/-/character-entities-2.0.2.tgz",
+                "integrity": "sha512-shx7oQ0Awen/BRIdkjkvz54PnEEI/EjwXDSIZp86/KKdbafHh1Df/RYGBhn4hbe2+uKC9FnT5UCEdyPz3ai9hQ==",
+                "license": "MIT",
+                "funding": {
+                  "type": "github",
+                  "url": "https://github.com/sponsors/wooorm"
+                }
+              },
+              "node_modules/debug": {
+                "version": "4.4.3",
+                "resolved": "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz",
+                "integrity": "sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==",
+                "license": "MIT",
+                "dependencies": {
+                  "ms": "^2.1.3"
+                },
+                "engines": {
+                  "node": ">=6.0"
+                },
+                "peerDependenciesMeta": {
+                  "supports-color": {
+                    "optional": true
+                  }
+                }
+              },
+              "node_modules/decode-named-character-reference": {
+                "version": "1.3.0",
+                "resolved": "https://registry.npmjs.org/decode-named-character-reference/-/decode-named-character-reference-1.3.0.tgz",
+                "integrity": "sha512-GtpQYB283KrPp6nRw50q3U9/VfOutZOe103qlN7BPP6Ad27xYnOIWv4lPzo8HCAL+mMZofJ9KEy30fq6MfaK6Q==",
+                "license": "MIT",
+                "dependencies": {
+                  "character-entities": "^2.0.0"
+                },
+                "funding": {
+                  "type": "github",
+                  "url": "https://github.com/sponsors/wooorm"
+                }
+              },
+              "node_modules/dequal": {
+                "version": "2.0.3",
+                "resolved": "https://registry.npmjs.org/dequal/-/dequal-2.0.3.tgz",
+                "integrity": "sha512-0je+qPKHEMohvfRTCEo3CrPG6cAzAYgmzKyxRiYSSDkS6eGJdyVJm7WaYA5ECaAD9wLB2T4EEeymA5aFVcYXCA==",
+                "license": "MIT",
+                "engines": {
+                  "node": ">=6"
+                }
+              },
+              "node_modules/devlop": {
+                "version": "1.1.0",
+                "resolved": "https://registry.npmjs.org/devlop/-/devlop-1.1.0.tgz",
+                "integrity": "sha512-RWmIqhcFf1lRYBvNmr7qTNuyCt/7/ns2jbpp1+PalgE/rDQcBT0fioSMUpJ93irlUhC5hrg4cYqe6U+0ImW0rA==",
+                "license": "MIT",
+                "dependencies": {
+                  "dequal": "^2.0.0"
+                },
+                "funding": {
+                  "type": "github",
+                  "url": "https://github.com/sponsors/wooorm"
+                }
+              },
+              "node_modules/mdast-util-from-markdown": {
+                "version": "2.1.0",
+                "resolved": "https://registry.npmjs.org/mdast-util-from-markdown/-/mdast-util-from-markdown-2.1.0.tgz",
+                "integrity": "sha512-KRLgmPaP2H1ul2bpoJkOS+9pAcDAAj9Nu1mqLnh8NLeJG5tlvj42TH80PIGBpROWlRXLk0lDrWNuZCFy/tsB4A==",
+                "license": "MIT",
+                "dependencies": {
+                  "@types/mdast": "^4.0.0",
+                  "@types/unist": "^3.0.0",
+                  "decode-named-character-reference": "^1.0.0",
+                  "devlop": "^1.0.0",
+                  "mdast-util-to-string": "^4.0.0",
+                  "micromark": "^4.0.0",
+                  "micromark-util-decode-numeric-character-reference": "^2.0.0",
+                  "micromark-util-decode-string": "^2.0.0",
+                  "micromark-util-normalize-identifier": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0",
+                  "unist-util-stringify-position": "^4.0.0"
+                },
+                "funding": {
+                  "type": "opencollective",
+                  "url": "https://opencollective.com/unified"
+                }
+              },
+              "node_modules/mdast-util-to-string": {
+                "version": "4.0.0",
+                "resolved": "https://registry.npmjs.org/mdast-util-to-string/-/mdast-util-to-string-4.0.0.tgz",
+                "integrity": "sha512-0H44vDimn51F0YwvxSJSm0eCDOJTRlmN0R1yBh4HLj9wiV1Dn0QoXGbvFAWj2hSItVTlCmBF1hqKlIyUBVFLPg==",
+                "license": "MIT",
+                "dependencies": {
+                  "@types/mdast": "^4.0.0"
+                },
+                "funding": {
+                  "type": "opencollective",
+                  "url": "https://opencollective.com/unified"
+                }
+              },
+              "node_modules/micromark": {
+                "version": "4.0.3",
+                "resolved": "https://registry.npmjs.org/micromark/-/micromark-4.0.3.tgz",
+                "integrity": "sha512-oGYfQzHSG5dOMovQcJ3fyTmZlWAWpi0XA0sJwJs+i6OT88o1+Jtw/8z0CmdowSLxGhhFK89rQ/oXph/wN02PNw==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "@types/debug": "^4.0.0",
+                  "debug": "^4.0.0",
+                  "decode-named-character-reference": "^1.0.0",
+                  "devlop": "^1.0.0",
+                  "micromark-core-commonmark": "^2.0.0",
+                  "micromark-factory-space": "^2.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-chunked": "^2.0.0",
+                  "micromark-util-combine-extensions": "^2.0.0",
+                  "micromark-util-decode-numeric-character-reference": "^2.0.0",
+                  "micromark-util-edit-map": "^1.0.0",
+                  "micromark-util-encode": "^2.0.0",
+                  "micromark-util-normalize-identifier": "^2.0.0",
+                  "micromark-util-resolve-all": "^2.0.0",
+                  "micromark-util-sanitize-uri": "^2.0.0",
+                  "micromark-util-subtokenize": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-core-commonmark": {
+                "version": "2.0.4",
+                "resolved": "https://registry.npmjs.org/micromark-core-commonmark/-/micromark-core-commonmark-2.0.4.tgz",
+                "integrity": "sha512-wxEeE8v8XVvOrxn1TZj74qYhAtTQsSqufHVS3uNVyT1MupXxhyaHk8/9xDNPh9BmL77QNDgWTkZ3RsYHB2ry7w==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "decode-named-character-reference": "^1.0.0",
+                  "devlop": "^1.0.0",
+                  "micromark-factory-destination": "^2.0.0",
+                  "micromark-factory-label": "^2.0.0",
+                  "micromark-factory-space": "^2.1.0",
+                  "micromark-factory-title": "^2.0.0",
+                  "micromark-factory-whitespace": "^2.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-chunked": "^2.0.0",
+                  "micromark-util-classify-character": "^2.0.0",
+                  "micromark-util-edit-map": "^1.0.0",
+                  "micromark-util-html-tag-name": "^2.0.0",
+                  "micromark-util-normalize-identifier": "^2.0.0",
+                  "micromark-util-resolve-all": "^2.0.0",
+                  "micromark-util-subtokenize": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.3"
+                }
+              },
+              "node_modules/micromark-factory-destination": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-factory-destination/-/micromark-factory-destination-2.0.1.tgz",
+                "integrity": "sha512-Xe6rDdJlkmbFRExpTOmRj9N3MaWmbAgdpSrBQvCFqhezUn4AHqJHbaEnfbVYYiexVSs//tqOdY/DxhjdCiJnIA==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-factory-label": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-factory-label/-/micromark-factory-label-2.0.1.tgz",
+                "integrity": "sha512-VFMekyQExqIW7xIChcXn4ok29YE3rnuyveW3wZQWWqF4Nv9Wk5rgJ99KzPvHjkmPXF93FXIbBp6YdW3t71/7Vg==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "devlop": "^1.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-factory-space": {
+                "version": "2.1.0",
+                "resolved": "https://registry.npmjs.org/micromark-factory-space/-/micromark-factory-space-2.1.0.tgz",
+                "integrity": "sha512-fS8hnLIjnjvdQIj39Geug8wWsR0HrYZ43KShKxNfwT7t2LOHo/LbWZEzEaSOjwtjdCsjoE6syHhonEzW0zv0+Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-factory-title": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-factory-title/-/micromark-factory-title-2.0.1.tgz",
+                "integrity": "sha512-5bZ+3CjhAd9eChYTHsjy6TGxpOFSKgKKJPJxr293jTbfry2KDoWkhBb6TcPVB4NmzaPhMs1Frm9AZH7OD4Cjzw==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-factory-space": "^2.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-factory-whitespace": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-factory-whitespace/-/micromark-factory-whitespace-2.0.1.tgz",
+                "integrity": "sha512-Ob0nuZ3PKt/n0hORHyvoD9uZhr+Za8sFoP+OnMcnWK5lngSzALgQYKMr9RJVOWLqQYuyn6ulqGWSXdwf6F80lQ==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-factory-space": "^2.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-character": {
+                "version": "2.1.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-character/-/micromark-util-character-2.1.1.tgz",
+                "integrity": "sha512-wv8tdUTJ3thSFFFJKtpYKOYiGP2+v96Hvk4Tu8KpCAsTMs6yi+nVmGh1syvSCsaxz45J6Jbw+9DD6g97+NV67Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-chunked": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-chunked/-/micromark-util-chunked-2.0.1.tgz",
+                "integrity": "sha512-QUNFEOPELfmvv+4xiNg2sRYeS/P84pTW0TCgP5zc9FpXetHY0ab7SxKyAQCNCc1eK0459uoLI1y5oO5Vc1dbhA==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-symbol": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-classify-character": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-classify-character/-/micromark-util-classify-character-2.0.1.tgz",
+                "integrity": "sha512-K0kHzM6afW/MbeWYWLjoHQv1sgg2Q9EccHEDzSkxiP/EaagNzCm7T/WMKZ3rjMbvIpvBiZgwR3dKMygtA4mG1Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-combine-extensions": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-combine-extensions/-/micromark-util-combine-extensions-2.0.1.tgz",
+                "integrity": "sha512-OnAnH8Ujmy59JcyZw8JSbK9cGpdVY44NKgSM7E9Eh7DiLS2E9RNQf0dONaGDzEG9yjEl5hcqeIsj4hfRkLH/Bg==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-chunked": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-decode-numeric-character-reference": {
+                "version": "2.0.2",
+                "resolved": "https://registry.npmjs.org/micromark-util-decode-numeric-character-reference/-/micromark-util-decode-numeric-character-reference-2.0.2.tgz",
+                "integrity": "sha512-ccUbYk6CwVdkmCQMyr64dXz42EfHGkPQlBj5p7YVGzq8I7CtjXZJrubAYezf7Rp+bjPseiROqe7G6foFd+lEuw==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-symbol": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-decode-string": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-decode-string/-/micromark-util-decode-string-2.0.1.tgz",
+                "integrity": "sha512-nDV/77Fj6eH1ynwscYTOsbK7rR//Uj0bZXBwJZRfaLEJ1iGBR6kIfNmlNqaqJf649EP0F3NWNdeJi03elllNUQ==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "decode-named-character-reference": "^1.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-decode-numeric-character-reference": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-edit-map": {
+                "version": "1.0.0",
+                "resolved": "https://registry.npmjs.org/micromark-util-edit-map/-/micromark-util-edit-map-1.0.0.tgz",
+                "integrity": "sha512-Pa2ljlsEL6sVwFaYeyrOLSYbQt73JvGbPOYFq+9AElXiSnfI5Q4465RRZ1sHv7lDjDOnGRDDaqPXqClqWK/q1Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-encode": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-encode/-/micromark-util-encode-2.0.1.tgz",
+                "integrity": "sha512-c3cVx2y4KqUnwopcO9b/SCdo2O67LwJJ/UyqGfbigahfegL9myoEFoDYZgkT7f36T0bLrM9hZTAaAyH+PCAXjw==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT"
+              },
+              "node_modules/micromark-util-html-tag-name": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-html-tag-name/-/micromark-util-html-tag-name-2.0.1.tgz",
+                "integrity": "sha512-2cNEiYDhCWKI+Gs9T0Tiysk136SnR13hhO8yW6BGNyhOC4qYFnwF1nKfD3HFAIXA5c45RrIG1ub11GiXeYd1xA==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT"
+              },
+              "node_modules/micromark-util-normalize-identifier": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-normalize-identifier/-/micromark-util-normalize-identifier-2.0.1.tgz",
+                "integrity": "sha512-sxPqmo70LyARJs0w2UclACPUUEqltCkJ6PhKdMIDuJ3gSf/Q+/GIe3WKl0Ijb/GyH9lOpUkRAO2wp0GVkLvS9Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-symbol": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-resolve-all": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-resolve-all/-/micromark-util-resolve-all-2.0.1.tgz",
+                "integrity": "sha512-VdQyxFWFT2/FGJgwQnJYbe1jjQoNTS4RjglmSjTUlpUMa95Htx9NHeYW4rGDJzbjvCsl9eLjMQwGeElsqmzcHg==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-sanitize-uri": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-sanitize-uri/-/micromark-util-sanitize-uri-2.0.1.tgz",
+                "integrity": "sha512-9N9IomZ/YuGGZZmQec1MbgxtlgougxTodVwDzzEouPKo3qFWvymFHWcnDi2vzV1ff6kas9ucW+o3yzJK9YB1AQ==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-encode": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-subtokenize": {
+                "version": "2.1.0",
+                "resolved": "https://registry.npmjs.org/micromark-util-subtokenize/-/micromark-util-subtokenize-2.1.0.tgz",
+                "integrity": "sha512-XQLu552iSctvnEcgXw6+Sx75GflAPNED1qx7eBJ+wydBb2KCbRZe+NwvIEEMM83uml1+2WSXpBAcp9IUCgCYWA==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "devlop": "^1.0.0",
+                  "micromark-util-chunked": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-symbol": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-symbol/-/micromark-util-symbol-2.0.1.tgz",
+                "integrity": "sha512-vs5t8Apaud9N28kgCrRUdEed4UJ+wWNvicHLPxCa9ENlYuAY31M0ETy5y1vA33YoNPDFTghEbnh6efaE8h4x0Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT"
+              },
+              "node_modules/micromark-util-types": {
+                "version": "2.0.3",
+                "resolved": "https://registry.npmjs.org/micromark-util-types/-/micromark-util-types-2.0.3.tgz",
+                "integrity": "sha512-oxB2Ik03hI0gv+VNn9tnh1t1YEe9MDPptViAEgfdf3YQHsn0pzGTgCdlSCJXcwhqm8phaEuM7zeEu3QQzVBrPg==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT"
+              },
+              "node_modules/ms": {
+                "version": "2.1.3",
+                "resolved": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+                "integrity": "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==",
+                "license": "MIT"
+              },
+              "node_modules/unist-util-stringify-position": {
+                "version": "4.0.0",
+                "resolved": "https://registry.npmjs.org/unist-util-stringify-position/-/unist-util-stringify-position-4.0.0.tgz",
+                "integrity": "sha512-0ASV06AAoKCDkS2+xw5RXJywruurpbC4JZSm7nr7MOt1ojAzvyyaO+UxZf18j8FCF6kmzCZKcAgN/yu2gm2XgQ==",
+                "license": "MIT",
+                "dependencies": {
+                  "@types/unist": "^3.0.0"
+                },
+                "funding": {
+                  "type": "opencollective",
+                  "url": "https://opencollective.com/unified"
+                }
+              }
+            }
+          }
+          PACKAGE_LOCK
+          cat > "$guard/guard.ts" <<'GUARD_TS'
+          import { execFileSync } from 'node:child_process';
+          import { writeFileSync } from 'node:fs';
+          import { posix } from 'node:path';
+
+          type Entry = { mode: string; blob: string };
+          type Tree = Map<string, Entry>;
+          type LoadedDoc = { path: string; bytes: number; depth: number; text: string };
+          type MdNode = {
+            type: string;
+            value?: string;
+            depth?: number;
+            children?: MdNode[];
+            position?: { start: { offset?: number } };
+          };
+          type Parse = (text: string) => MdNode;
+
+          const DEFAULT_BUDGET = 8192;
+          const MAX_IMPORT_DEPTH = 5;
+          const MAX_SYMLINK_HOPS = 8;
+          const MAX_REALPATH_HOPS = 40;
+          const SYMLINK = '120000';
+          const IMPORT_TOKEN = /(?<=^|\s)@((?:[^\s\\]|\\ )+)/g;
+          // any case: Claude Code finds claude.md on a case-insensitive file system
+          const CLAUDE_MD = /(^|\/)claude\.md$/i;
+
+          const git = (args: string[]): Buffer => execFileSync('git', args, { maxBuffer: 1 << 30 });
+
+          const treeAt = (sha: string): Tree => {
+            const tree: Tree = new Map();
+            for (const record of git(['ls-tree', '-r', '-z', '--full-tree', sha]).toString('utf8').split('\0')) {
+              const tab = record.indexOf('\t');
+              if (tab < 0) continue;
+              const [mode, type, blob] = record.slice(0, tab).split(' ');
+              if (type === 'blob' && mode !== undefined && blob !== undefined) tree.set(record.slice(tab + 1), { mode, blob });
+            }
+            return tree;
+          };
+
+          const blobText = (entry: Entry): string => git(['cat-file', 'blob', entry.blob]).toString('utf8');
+
+          const leavesRepo = (path: string): boolean =>
+            path === '..' || path.startsWith('../') || posix.isAbsolute(path);
+
+          const step = (from: string, target: string): string | undefined => {
+            if (posix.isAbsolute(target)) return undefined;
+            const next = posix.normalize(posix.join(posix.dirname(from), target));
+            return leavesRepo(next) ? undefined : next;
+          };
+
+          const readlink = (tree: Tree, path: string): string | undefined => {
+            const entry = tree.get(path);
+            return entry?.mode === SYMLINK ? blobText(entry) : undefined;
+          };
+
+          // never outside the repo, as the scorer's realpath check
+          const read = (tree: Tree, path: string): string | undefined => {
+            let current: string | undefined = path;
+            for (let hop = 0; hop <= MAX_REALPATH_HOPS && current !== undefined; hop += 1) {
+              const entry = tree.get(current);
+              if (entry === undefined) return undefined;
+              if (entry.mode !== SYMLINK) return blobText(entry);
+              current = step(current, blobText(entry));
+            }
+            return undefined;
+          };
+
+          const followLinks = (tree: Tree, start: string): string | undefined => {
+            let path = start;
+            for (let hop = 0; hop < MAX_SYMLINK_HOPS; hop += 1) {
+              const target = readlink(tree, path);
+              if (target === undefined) return path;
+              const next = step(path, target);
+              if (next === undefined) return undefined;
+              path = next;
+            }
+            return undefined;
+          };
+
+          const loadRoot = (tree: Tree, path: string): { path: string; text: string } | undefined => {
+            if (!tree.has(path)) return undefined;
+            const resolved = followLinks(tree, path);
+            const text = resolved === undefined ? undefined : read(tree, resolved);
+            return resolved === undefined || text === undefined ? undefined : { path: resolved, text };
+          };
+
+          const importPath = (token: string): string | undefined => {
+            const path = token.split('#')[0]?.replace(/\\ /g, ' ') ?? '';
+            if (path === '' || path === '/') return undefined;
+            if (path.startsWith('./') || path.startsWith('~/') || path.startsWith('/')) return path;
+            return /^[A-Za-z0-9._-]/.test(path) ? path : undefined;
+          };
+
+          const resolveImport = (from: string, path: string): string | undefined =>
+            path.startsWith('~/') ? undefined : step(from, path);
+
+          // imports live in text nodes only: code, inline code, HTML tags and link targets never import
+          const importsIn = (root: MdNode): string[] => {
+            const found: string[] = [];
+            const visit = (node: MdNode): void => {
+              if (node.type === 'text') {
+                for (const match of (node.value ?? '').matchAll(IMPORT_TOKEN)) {
+                  const path = importPath(match[1] ?? '');
+                  if (path !== undefined) found.push(path);
+                }
+              }
+              for (const child of node.children ?? []) visit(child);
+            };
+            visit(root);
+            return found;
+          };
+
+          const loadAgentDocs = (tree: Tree, parse: Parse): LoadedDoc[] => {
+            const files: LoadedDoc[] = [];
+            const seen = new Set<string>();
+            const queue: { path: string; text: string; depth: number }[] = [];
+            const enqueue = (path: string, text: string, depth: number): void => {
+              seen.add(path);
+              queue.push({ path, text, depth });
+            };
+            for (const name of ['AGENTS.md', 'CLAUDE.md']) {
+              const root = loadRoot(tree, name);
+              if (root !== undefined && !seen.has(root.path)) enqueue(root.path, root.text, 0);
+            }
+            for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+              const { path, text, depth } = next;
+              files.push({ path, bytes: Buffer.byteLength(text, 'utf8'), depth, text });
+              for (const imported of importsIn(parse(text))) {
+                const written = resolveImport(path, imported);
+                const target = written === undefined ? undefined : followLinks(tree, written);
+                if (target === undefined || seen.has(target) || !tree.has(target) || depth + 1 > MAX_IMPORT_DEPTH) continue;
+                const importedText = read(tree, target);
+                if (importedText !== undefined) enqueue(target, importedText, depth + 1);
+              }
+            }
+            return files;
+          };
+
+          const flatText = (node: MdNode): string => node.value ?? (node.children ?? []).map(flatText).join('');
+
+          type Section = { path: string; heading: string; bytes: number };
+
+          const sectionsOf = (doc: LoadedDoc, parse: Parse): Section[] => {
+            // heading offsets skip a byte order mark
+            const text = doc.text.replace(/^\uFEFF/, '');
+            const headings = (parse(text).children ?? []).filter(
+              (node) => node.type === 'heading' && (node.depth ?? 9) <= 2,
+            );
+            const cuts = headings.map((node) => node.position?.start.offset ?? 0);
+            const starts = cuts[0] === 0 ? cuts : [0, ...cuts];
+            return starts.map((start, index) => {
+              const node = headings.find((heading) => heading.position?.start.offset === start);
+              const slice = text.slice(start, starts[index + 1] ?? text.length);
+              const heading = node === undefined ? '' : flatText(node);
+              return { path: doc.path, heading: [...heading].length > 100 ? `${[...heading].slice(0, 99).join('')}…` : heading, bytes: Buffer.byteLength(slice, 'utf8') };
+            });
+          };
+
+          type Snapshot = { tree: Tree; files: LoadedDoc[]; total: number; claudeMds: Map<string, Entry>; agentsMd: boolean };
+
+          const snapshot = (sha: string, parse: Parse): Snapshot => {
+            const tree = treeAt(sha);
+            const files = loadAgentDocs(tree, parse);
+            return {
+              tree,
+              files,
+              total: files.reduce((sum, file) => sum + file.bytes, 0),
+              claudeMds: new Map([...tree].filter(([path]) => CLAUDE_MD.test(path)).sort(([a], [b]) => (a < b ? -1 : 1))),
+              agentsMd: loadRoot(tree, 'AGENTS.md') !== undefined,
+            };
+          };
+
+          // file names and headings come from the PR: no markdown, HTML, @mentions or autolinks get through;
+          // a zero-width space breaks the URL and www. triggers
+          const html = (text: string): string =>
+            text
+              .replace(/[\u0000-\u001f\u007f]/g, ' ')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/:\/\//g, ':\u200b//')
+              .replace(/(www)\./gi, '$1\u200b.')
+              .replace(/[@`*_[\]\\|"#~]/g, (char) => `&#${char.charCodeAt(0)};`);
+          const code = (path: string): string => `<code>${html(path)}</code>`;
+          const bytes = (count: number): string => `${count.toLocaleString('en-US')} B`;
+
+          const budgetFor = (repo: string): number => {
+            const overrides = JSON.parse(process.env.BUDGET_OVERRIDES ?? '{}') as Record<string, unknown>;
+            const value = overrides[repo];
+            return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : DEFAULT_BUDGET;
+          };
+
+          const softLimit = (budget: number): number => Math.round((budget * 7500) / DEFAULT_BUDGET);
+
+          type Result = { status: 'findings' | 'note' | 'clean'; body: string; summary: string };
+
+          const check = (parse: Parse): Result => {
+            // HEAD_SHA is the PR merge commit: its first parent is the base tip it was merged onto
+            const headSha = process.env.HEAD_SHA ?? 'HEAD';
+            const base = snapshot(`${headSha}^1`, parse);
+            const head = snapshot(headSha, parse);
+            const budget = budgetFor(process.env.REPO ?? '');
+            const grows = head.total > base.total;
+            const findings: string[] = [];
+            const notes: string[] = [];
+            // a moved CLAUDE.md is not new, but one removal excuses only one addition; a moved link points somewhere new.
+            // Stubs share one blob, so beside an AGENTS.md a move also needs that AGENTS.md to have moved with it:
+            // otherwise the CLAUDE.md now shadows an AGENTS.md it did not shadow before. Each pair is diffed alone
+            // because git pairs identical copies arbitrarily; a fuzzy match there only counts when neither path has an
+            // exact match elsewhere in the full diff. Removals go to additions by maximum matching
+            // because a greedy pick can take the only removal another addition could use.
+            const sibling = (path: string): string => posix.join(posix.dirname(path), 'AGENTS.md');
+            const renames = new Map<string, boolean>();
+            type Rename = { score: number; from: string; to: string };
+            const renamesIn = (output: Buffer): Rename[] => {
+              const fields = output.toString('utf8').split('\0');
+              const found: Rename[] = [];
+              for (let at = 0; (fields[at] ?? '') !== ''; ) {
+                const status = fields[at] ?? '';
+                if (status.startsWith('R')) found.push({ score: Number(status.slice(1)), from: fields[at + 1] ?? '', to: fields[at + 2] ?? '' });
+                at += /^[RC]/.test(status) ? 3 : 2;
+              }
+              return found;
+            };
+            // a literal pathspec still matches the children of a directory that took the path, and those records
+            // can come before the rename, so every record is read; exact matches are taken from the whole diff
+            let exactMoves: Rename[] | undefined;
+            const exactElsewhere = (from: string, to: string): boolean => {
+              const whole = git(['diff', '--find-renames=100%', '--name-status', '-z', `${headSha}^1`, headSha]);
+              exactMoves ??= renamesIn(whole).filter((move) => move.score === 100);
+              return exactMoves.some((move) => move.from === from || move.to === to);
+            };
+            const agentsMoved = (from: string, to: string): boolean => {
+              if (!base.tree.has(from) || head.tree.has(from) || base.tree.has(to)) return false;
+              const key = `${from}\0${to}`;
+              if (!renames.has(key)) {
+                const output = git(['diff', '--find-renames', '--name-status', '-z', `${headSha}^1`, headSha, '--', `:(literal)${from}`, `:(literal)${to}`]);
+                const pair = renamesIn(output).find((move) => move.from === from && move.to === to);
+                renames.set(key, pair !== undefined && (pair.score === 100 || !exactElsewhere(from, to)));
+              }
+              return renames.get(key) ?? false;
+            };
+            const removed = [...base.claudeMds].filter(([path, entry]) => !head.claudeMds.has(path) && entry.mode !== SYMLINK);
+            const canMove = (from: string, to: string): boolean => {
+              const beside = sibling(to);
+              return (
+                base.claudeMds.get(from)?.blob === head.claudeMds.get(to)?.blob &&
+                (!head.tree.has(beside) || sibling(from) === beside || agentsMoved(sibling(from), beside))
+              );
+            };
+            const movedTo = new Map<string, string>();
+            const claim = (to: string, tried: Set<string>): boolean =>
+              removed.some(([from]) => {
+                if (tried.has(from) || !canMove(from, to)) return false;
+                tried.add(from);
+                const holder = movedTo.get(from);
+                if (holder !== undefined && !claim(holder, tried)) return false;
+                movedTo.set(from, to);
+                return true;
+              });
+            const moved = (path: string, entry: Entry): boolean => entry.mode !== SYMLINK && claim(path, new Set());
+            const isLinkToAgentsMd = (path: string, entry: Entry): boolean => {
+              if (entry.mode !== SYMLINK || step(path, blobText(entry)) !== sibling(path)) return false;
+              const resolved = followLinks(head.tree, sibling(path));
+              return resolved !== undefined && read(head.tree, resolved) !== undefined;
+            };
+            const newClaudeMds = [...head.claudeMds].filter(([path, entry]) => !base.claudeMds.has(path) && !moved(path, entry));
+            const links = newClaudeMds.filter(([path, entry]) => isLinkToAgentsMd(path, entry)).map(([path]) => path);
+            const added = newClaudeMds.filter(([path, entry]) => !isLinkToAgentsMd(path, entry)).map(([path]) => path);
+            if (links.length > 0) {
+              findings.push(
+                `- This PR adds ${links.map(code).join(', ')}, a link to the \`AGENTS.md\` beside it. No \`CLAUDE.md\` ` +
+                  'belongs in the repo, a link included: Claude Code reads that `AGENTS.md` without it. Delete the link.',
+              );
+            }
+            if (added.length > 0) {
+              findings.push(
+                `- This PR adds ${added.map(code).join(', ')}. Agent instructions belong in \`AGENTS.md\`, which Claude Code ` +
+                  'and the other coding agents read. A `CLAUDE.md` beside an `AGENTS.md` makes Claude Code skip that ' +
+                  '`AGENTS.md`. Move any content into an `AGENTS.md` in the same directory, then delete the `CLAUDE.md`.',
+              );
+            }
+            const removedRoot = base.tree.has('AGENTS.md') && !head.tree.has('AGENTS.md');
+            if ((base.agentsMd || removedRoot) && !head.agentsMd) {
+              findings.push(
+                '- This PR deletes the root `AGENTS.md` or leaves it unreadable, and it is the file every coding agent reads first. ' +
+                  'Keep it, even if short.',
+              );
+            } else if (!head.agentsMd) {
+              findings.push(
+                '- This repo has no readable root `AGENTS.md`. It is the file every coding agent reads first: add one, ' +
+                  'even a short one, with what the repo is and how to build and test it.',
+              );
+            }
+            const counted =
+              head.files.length > 1
+                ? ` Counted: ${head.files
+                    .map((file) => `${code(file.path)} ${bytes(file.bytes)}${file.depth > 0 ? ' (imported)' : ''}`)
+                    .join(', ')}.`
+                : '';
+            if (head.total > budget && grows) {
+              const largest = head.files
+                .flatMap((file) => sectionsOf(file, parse))
+                .sort((a, b) => b.bytes - a.bytes)
+                .slice(0, 3)
+                .map((s) => `  - ${code(s.path)}${s.heading === '' ? ' (top of file)' : ` › ${html(s.heading)}`}: ${bytes(s.bytes)}`);
+              findings.push(
+                `- The agent docs that load into every session grow from ${bytes(base.total)} to ${bytes(head.total)}: ` +
+                  `${bytes(head.total - budget)} over this repo's ${bytes(budget)} budget.${counted} Largest sections:\n` +
+                  `${largest.join('\n')}\n\n` +
+                  '  Move whole situational sections into `docs/agents/<topic>.md` and leave the heading with one line ' +
+                  'saying when to read it. Name that doc by path without `@`: an `@path` import loads into every session too. ' +
+                  `[How the budget is counted](${process.env.GUIDE_URL ?? ''}).`,
+              );
+            }
+            const remaining = [...head.claudeMds].filter(([path]) => !newClaudeMds.some(([added]) => added === path));
+            if (remaining.length > 0) {
+              notes.push(
+                `- Note: this repo still has ${remaining.map(([path]) => code(path)).join(', ')}. No \`CLAUDE.md\` belongs in the repo: ` +
+                  'move any content into the `AGENTS.md` beside it and delete the file.',
+              );
+            }
+            const title = '### Agent docs check';
+            const advisory = 'This check is advisory and does not block the merge.';
+            const summary = `${bytes(head.total)} at head, ${bytes(base.total)} at base, budget ${bytes(budget)}`;
+            if (head.total <= budget && head.total > softLimit(budget) && grows) {
+              notes.push(
+                `- Note: the agent docs that load into every session grow to ${bytes(head.total)}, ` +
+                  `${bytes(budget - head.total)} left of this repo's ${bytes(budget)} budget.${counted}`,
+              );
+            }
+            const listed = [...findings, ...notes];
+            if (listed.length > 0) {
+              const status = findings.length > 0 ? 'findings' : 'note';
+              return { status, body: `${title}\n\n${listed.join('\n')}\n\n${advisory}`, summary };
+            }
+            return {
+              status: 'clean',
+              body:
+                `${title}\n\nResolved: no new \`CLAUDE.md\`, ${head.agentsMd ? 'the root `AGENTS.md` is in place, ' : ''}and the agent docs ` +
+                `(${bytes(head.total)}) are ${head.total <= budget ? 'within' : 'no larger than at base, though still over'} ` +
+                `this repo's ${bytes(budget)} budget.`,
+              summary,
+            };
+          };
+
+          const { fromMarkdown } = (await import('mdast-util-from-markdown')) as { fromMarkdown: Parse };
+          const [mode, arg] = process.argv.slice(2);
+          if (mode === 'count') {
+            const files = loadAgentDocs(treeAt(arg ?? 'HEAD'), fromMarkdown);
+            const total = files.reduce((sum, file) => sum + file.bytes, 0);
+            process.stdout.write(`${JSON.stringify({ total, files: files.map(({ text: _text, ...file }) => file) })}\n`);
+          } else {
+            writeFileSync(arg ?? 'result.json', JSON.stringify(check(fromMarkdown)));
+          }
+          GUARD_TS
+          (cd "$guard" && npm ci --no-audit --no-fund --ignore-scripts > /dev/null)
+          node "$guard/guard.ts" check "$guard/result.json"
+          echo "result=$guard/result.json" >> "$GITHUB_OUTPUT"
+
+      # a failed count posts nothing: no "Resolved" from a check that could not read the docs
+      - name: Report a failed count
+        if: steps.count.outcome != 'success'
+        run: echo "::error::Agent docs guard could not count the agent docs; no comment was posted or changed."
+
+      - name: Comment on the PR
+        if: steps.count.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RESULT: ${{ steps.count.outputs.result }}
+        run: |
+          set -euo pipefail
+          { read -r status; read -r summary; } < <(jq -r '.status, .summary' "$RESULT")
+          # the body goes to the API as a file: a long comment overflows a command-line argument
+          payload="$RUNNER_TEMP/agent-docs-comment.json"
+          jq --arg marker "$MARKER" '{ body: ($marker + "\n" + .body) }' "$RESULT" > "$payload"
+          printf 'Agent docs: %s (%s)\n' "$summary" "$status"
+
+          # "Resolved" belongs only in a comment that replaces a warning
+          if [[ "$status" == clean ]]; then
+            printf '### Agent docs check\n\nNo findings: %s.\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          else
+            jq -r .body "$payload" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          # only our own comment: anyone can paste the marker into theirs
+          existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments" |
+            jq -rs --arg marker "$MARKER" \
+              'add // [] | map(select(.user.login == "github-actions[bot]" and (.body | startswith($marker)))) | last | .id // empty')
+
+          if [[ "$status" == clean && -z "$existing" ]]; then
+            printf 'No findings.\n'
+            exit 0
+          fi
+          [[ "$status" != findings ]] || printf '::warning::Agent docs check has findings; see the job summary.\n'
+
+          if [[ -n "$existing" ]]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$existing" --input "$payload" > /dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" --input "$payload" > /dev/null
+          fi
