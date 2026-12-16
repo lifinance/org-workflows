@@ -7,6 +7,7 @@ Shared checks that the org's required workflows call, among them Bumpy's malware
 | `.github/workflows/malware-check.yml` | Required workflow: red on new known-malicious or vulnerable lockfile entries, on sources outside the public registry, and on Bumpy updates under the release age |
 | `.github/workflows/bumpy-provenance.yml` | Required workflow: red when a commit claims to be Bumpy's and is not, or when Bumpy's commits change more than versions |
 | `malware-check/`, `provenance/` | The actions those workflows call |
+| `diff-gate/` | Action for dependency catch-up PRs, called by a repo's own workflow: red on a new supply-chain exception, a version under the release age, or an unnamed new direct dependency |
 
 An org ruleset decides which repos run the two workflows. This repo is
 public because a public repo can only call workflows and actions from a public repo.
