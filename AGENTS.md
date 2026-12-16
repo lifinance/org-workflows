@@ -7,6 +7,7 @@ lands on `main` runs inside the required workflows of every covered repo, with t
 
 - `.github/workflows/`: the two required workflows; org rulesets pick the repos.
 - `malware-check/`, `provenance/`: the composite actions those workflows call.
+- `diff-gate/`: composite action for dependency catch-up PRs; no required workflow calls it.
 
 ## Build and test
 
@@ -16,6 +17,7 @@ installed. Then copy that repo's `org-workflows/` folder here unchanged.
 
 ## Must not change
 
-- Never edit `malware-check/lockfile-guard.js` or `provenance/provenance.js` by hand: they are bundles.
+- Never edit `malware-check/lockfile-guard.js`, `provenance/provenance.js` or `diff-gate/diff-gate.js` by hand: they are
+  bundles.
 - Pin every third-party action to a full commit SHA. Keep workflow `permissions` at `contents: read`.
 - Workflow and action paths are referenced by the org ruleset; renaming one turns every covered PR red.
