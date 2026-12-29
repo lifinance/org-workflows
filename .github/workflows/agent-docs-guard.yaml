@@ -793,9 +793,32 @@ jobs:
             return undefined;
           };
 
+          // links anywhere in the path, as the file system resolves them; the scorer follows only the last component,
+          // so everything but the root AGENTS.md keeps followLinks to stay equal to its counts
+          const realpath = (tree: Tree, start: string): string | undefined => {
+            let rest = start.split('/');
+            let done: string[] = [];
+            for (let hops = 0; rest.length > 0; ) {
+              const path = [...done, rest[0]].join('/');
+              const entry = tree.get(path);
+              if (entry?.mode !== SYMLINK) {
+                done.push(rest[0] ?? '');
+                rest = rest.slice(1);
+                continue;
+              }
+              hops += 1;
+              const next = hops > MAX_SYMLINK_HOPS ? undefined : step(path, blobText(entry));
+              if (next === undefined) return undefined;
+              rest = [...(next === '.' ? [] : next.split('/')), ...rest.slice(1)];
+              done = [];
+            }
+            const resolved = done.join('/');
+            return tree.has(resolved) ? resolved : undefined;
+          };
+
           const loadRoot = (tree: Tree, path: string): { path: string; text: string } | undefined => {
             if (!tree.has(path)) return undefined;
-            const resolved = followLinks(tree, path);
+            const resolved = path === 'AGENTS.md' ? realpath(tree, path) : followLinks(tree, path);
             const text = resolved === undefined ? undefined : read(tree, resolved);
             return resolved === undefined || text === undefined ? undefined : { path: resolved, text };
           };
@@ -919,7 +942,8 @@ jobs:
             const grows = head.total > base.total;
             const findings: string[] = [];
             const notes: string[] = [];
-            // a moved CLAUDE.md is not new, but one removal excuses only one addition; a moved link points somewhere new.
+            // a moved CLAUDE.md, identical or one git pairs as an edited rename, is not new, but one removal excuses only
+            // one addition; a moved link points somewhere new.
             // Stubs share one blob, so beside an AGENTS.md a move also needs that AGENTS.md to have moved with it:
             // otherwise the CLAUDE.md now shadows an AGENTS.md it did not shadow before. Each pair is diffed alone
             // because git pairs identical copies arbitrarily; a fuzzy match there only counts when neither path has an
@@ -956,11 +980,18 @@ jobs:
               }
               return renames.get(key) ?? false;
             };
+            let claudeRenames: Rename[] | undefined;
+            const gitRenamed = (from: string, to: string): boolean => {
+              claudeRenames ??= renamesIn(git(['diff', '--find-renames', '--name-status', '-z', `${headSha}^1`, headSha])).filter(
+                (move) => CLAUDE_MD.test(move.from) && CLAUDE_MD.test(move.to),
+              );
+              return claudeRenames.some((move) => move.from === from && move.to === to);
+            };
             const removed = [...base.claudeMds].filter(([path, entry]) => !head.claudeMds.has(path) && entry.mode !== SYMLINK);
             const canMove = (from: string, to: string): boolean => {
               const beside = sibling(to);
               return (
-                base.claudeMds.get(from)?.blob === head.claudeMds.get(to)?.blob &&
+                (base.claudeMds.get(from)?.blob === head.claudeMds.get(to)?.blob || gitRenamed(from, to)) &&
                 (!head.tree.has(beside) || sibling(from) === beside || agentsMoved(sibling(from), beside))
               );
             };

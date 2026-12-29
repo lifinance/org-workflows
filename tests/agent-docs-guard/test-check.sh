@@ -257,6 +257,48 @@ scenario url-heading big_8135 url_heading
 [[ "$STATUS" == findings && "$BODY" == *$'See https:\u200b//evil.example and www\u200b.evil.example:'* ]] ||
   fail "a URL in a heading must not autolink: $BODY"
 
+
+with_long_claude() { big 1000; mkdir a; printf 'Line %s of the rules.\n' 1 2 3 4 5 6 7 8 > a/CLAUDE.md; }
+move_and_edit() { git mv a b; echo 'Line 9 of the rules.' >> b/CLAUDE.md; }
+scenario claude-renamed-edited with_long_claude move_and_edit
+[[ "$STATUS" == note && "$BODY" == *"still has <code>b/CLAUDE.md</code>"* ]] ||
+  fail "a CLAUDE.md moved and edited is an existing file: $STATUS $BODY"
+
+with_long_stub_package() {
+  big 1000
+  mkdir -p pkgs/a
+  repeat 200 > pkgs/a/AGENTS.md
+  { echo @AGENTS.md; printf 'Package rule %s.\n' 1 2 3 4 5 6 7 8; } > pkgs/a/CLAUDE.md
+}
+move_package_edit_claude() { git mv pkgs/a pkgs/b; echo 'Package rule 9.' >> pkgs/b/CLAUDE.md; }
+scenario claude-package-renamed-claude-edited with_long_stub_package move_package_edit_claude
+[[ "$STATUS" == note && "$BODY" == *"still has <code>pkgs/b/CLAUDE.md</code>"* ]] ||
+  fail "a package moved with an edited CLAUDE.md keeps it: $STATUS $BODY"
+
+with_long_readme() { big 1000; mkdir a; printf 'Line %s of the readme.\n' 1 2 3 4 5 6 7 8 > a/README.md; }
+readme_to_claude() { git mv a/README.md a/CLAUDE.md; echo 'Line 9 of the readme.' >> a/CLAUDE.md; }
+scenario claude-renamed-from-readme with_long_readme readme_to_claude
+[[ "$STATUS" == findings && "$BODY" == *"adds <code>a/CLAUDE.md</code>. Agent"* ]] ||
+  fail "a file renamed to CLAUDE.md is a new CLAUDE.md: $STATUS $BODY"
+
+only_readme() { echo readme > README.md; }
+# the root AGENTS.md reaches its file through a directory link, as docs/current -> v2
+agents_via() { mkdir -p docs/v2; printf '# Repo\n\nBuild with make.\n' > docs/v2/AGENTS.md; ln -s "$1" docs/current; ln -s docs/current/AGENTS.md AGENTS.md; }
+via_v2() { agents_via v2; }
+scenario agents-via-dir-link only_readme via_v2
+[[ "$STATUS" == clean && "$BODY" == *"the root \`AGENTS.md\` is in place"* && "$BODY" == *"(25 B)"* ]] ||
+  fail "a root AGENTS.md through a directory link is read and counted: $STATUS $BODY"
+
+via_outside() { agents_via ../../outside; }
+via_absolute() { agents_via /tmp; }
+via_dangling() { agents_via v3; }
+via_loop() { agents_via loop; ln -s current docs/loop; }
+for target in outside absolute dangling loop; do
+  scenario "agents-via-dir-link-$target" only_readme "via_$target"
+  [[ "$STATUS" == findings && "$BODY" == *"no readable root \`AGENTS.md\`"* ]] ||
+    fail "a root AGENTS.md through a directory link ($target) is missing: $STATUS $BODY"
+done
+
 edit_claude() { echo y >> CLAUDE.md; }
 scenario claude-kept with_claude edit_claude
 [[ "$STATUS" != findings ]] || fail "an existing CLAUDE.md is not new: $STATUS"

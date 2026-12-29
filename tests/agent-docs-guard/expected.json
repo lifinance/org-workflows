@@ -24,6 +24,10 @@
     ],
     "total": 62
   },
+  "agents_through_dir_link": {
+    "files": [],
+    "total": 0
+  },
   "claude_imports_agents": {
     "files": [
       {

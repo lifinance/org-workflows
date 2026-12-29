@@ -4,6 +4,9 @@
 #   bash tests/agent-docs-guard/test-parity.sh            compare with expected.json
 #   SCORER_DIR=<ai-readiness checkout> bash tests/agent-docs-guard/test-parity.sh --regen
 #                                                          rewrite expected*.json from the scorer
+#
+# expected-deviations.json is kept by hand: per case, the guard's intended result where it reads more than the
+# scorer. A case listed there must still have the scorer's own result in expected.json.
 
 set -euo pipefail
 shopt -s inherit_errexit nullglob
@@ -55,8 +58,9 @@ fi
 
 failures=0
 for name in "${CASES[@]}"; do
-  want="$(jq -c --arg name "$name" '.[$name] // empty' "$HERE/expected.json")"
-  [[ -n "$want" ]] || fail "$name has no expectation; run with --regen"
+  [[ -n "$(jq -c --arg name "$name" '.[$name] // empty' "$HERE/expected.json")" ]] ||
+    fail "$name has no expectation; run with --regen"
+  want="$(jq -c -s --arg name "$name" '.[1][$name] // .[0][$name]' "$HERE/expected.json" "$HERE/expected-deviations.json")"
   got="$(cd "$(build "$name")" && node "$TMP/guard/guard.ts" count HEAD)"
   if [[ "$(jq -S . <<< "$got")" != "$(jq -S . <<< "$want")" ]]; then
     printf 'MISMATCH %s: guard %s, scorer %s\n' "$name" "$got" "$want" >&2

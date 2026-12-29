@@ -19,6 +19,7 @@ bash tests/agent-docs-guard/test-parity.sh && bash tests/agent-docs-guard/test-c
 ```
 
 A new `docs.budget` override in the ai-readiness `repos.yaml` needs `SCORER_DIR=<ai-readiness checkout> bash tests/agent-docs-guard/test-parity.sh --regen` and the same edit to `BUDGET_OVERRIDES` in the workflow.
+Where the guard deliberately reads more than the scorer, the guard's result for that case goes in `expected-deviations.json`; `--regen` leaves it alone.
 
 For the two Bumpy checks the source and tests live in `lifinance/bumpy`: change `src/` there, run
 `bun run typecheck && bun test && bun run bundle`, and `org-workflows/malware-check/test.sh` with `osv-scanner`

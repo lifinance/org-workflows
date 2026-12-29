@@ -132,6 +132,14 @@ case_symlinked_dir() {
   printf '# Root\n\n@linked/guide.md @real/up.md @real/hop.md\n' > AGENTS.md
 }
 
+# the guard reads this root AGENTS.md and the scorer does not: see expected-deviations.json
+case_agents_through_dir_link() {
+  mkdir -p docs/v2
+  printf '# Repo\n\nBuild with make.\n' > docs/v2/AGENTS.md
+  ln -s v2 docs/current
+  ln -s docs/current/AGENTS.md AGENTS.md
+}
+
 case_fragments_and_spaces() {
   mkdir -p docs
   printf 'fragment\n' > docs/frag.md
@@ -159,5 +167,5 @@ case_over_budget() {
 CASES=(
   none agents_only claude_symlink claude_imports_agents two_roots_chain not_imports emphasis_and_lists
   too_deep cycle outside symlinks agents_is_symlink fragments_and_spaces encodings over_budget
-  symlinked_dir
+  symlinked_dir agents_through_dir_link
 )
