@@ -275,6 +275,35 @@ scenario claude-package-renamed-claude-edited with_long_stub_package move_packag
 [[ "$STATUS" == note && "$BODY" == *"still has <code>pkgs/b/CLAUDE.md</code>"* ]] ||
   fail "a package moved with an edited CLAUDE.md keeps it: $STATUS $BODY"
 
+move_edit_and_add_similar() {
+  git mv pkgs/a pkgs/b
+  printf 'Package rule %s, reworded.\n' 1 2 3 >> pkgs/b/CLAUDE.md
+  mkdir x
+  { git show HEAD:pkgs/a/CLAUDE.md; echo 'Package rule 9.'; } > x/CLAUDE.md
+}
+move_edit_and_copy() { git mv pkgs/a pkgs/b; echo 'Package rule 9.' >> pkgs/b/CLAUDE.md; mkdir x; git show HEAD:pkgs/a/CLAUDE.md > x/CLAUDE.md; }
+for change in move_edit_and_add_similar move_edit_and_copy; do
+  scenario "claude-move-competes-$change" with_long_stub_package "$change"
+  [[ "$STATUS" == findings && "$BODY" == *"adds <code>x/CLAUDE.md</code>. Agent"* && "$BODY" == *"still has <code>pkgs/b/CLAUDE.md</code>"* ]] ||
+    fail "a package moved with its AGENTS.md keeps its CLAUDE.md against a closer new copy ($change): $STATUS $BODY"
+done
+
+with_two_long_stub_packages() {
+  big 1000
+  mkdir -p pkgs/a pkgs/c
+  printf 'Package a.\n' > pkgs/a/AGENTS.md
+  printf 'Package c.\n' > pkgs/c/AGENTS.md
+  for pkg in a c; do { echo @AGENTS.md; printf 'Package rule %s.\n' 1 2 3 4 5 6 7 8; } > "pkgs/$pkg/CLAUDE.md"; done
+}
+move_and_edit_both() {
+  git mv pkgs/a pkgs/b
+  git mv pkgs/c pkgs/d
+  echo 'Rule for c.' >> pkgs/b/CLAUDE.md
+  echo 'Rule for a.' >> pkgs/d/CLAUDE.md
+}
+scenario claude-two-packages-moved-edited with_two_long_stub_packages move_and_edit_both
+[[ "$STATUS" != findings ]] || fail "two packages moved with edited CLAUDE.md files keep them: $STATUS $BODY"
+
 with_long_readme() { big 1000; mkdir a; printf 'Line %s of the readme.\n' 1 2 3 4 5 6 7 8 > a/README.md; }
 readme_to_claude() { git mv a/README.md a/CLAUDE.md; echo 'Line 9 of the readme.' >> a/CLAUDE.md; }
 scenario claude-renamed-from-readme with_long_readme readme_to_claude
@@ -285,15 +314,21 @@ only_readme() { echo readme > README.md; }
 # the root AGENTS.md reaches its file through a directory link, as docs/current -> v2
 agents_via() { mkdir -p docs/v2; printf '# Repo\n\nBuild with make.\n' > docs/v2/AGENTS.md; ln -s "$1" docs/current; ln -s docs/current/AGENTS.md AGENTS.md; }
 via_v2() { agents_via v2; }
-scenario agents-via-dir-link only_readme via_v2
-[[ "$STATUS" == clean && "$BODY" == *"the root \`AGENTS.md\` is in place"* && "$BODY" == *"(25 B)"* ]] ||
-  fail "a root AGENTS.md through a directory link is read and counted: $STATUS $BODY"
+via_up() { agents_via ../docs/./v2; }
+for target in v2 up; do
+  scenario "agents-via-dir-link-$target" only_readme "via_$target"
+  [[ "$STATUS" == clean && "$BODY" == *"the root \`AGENTS.md\` is in place"* && "$BODY" == *"(25 B)"* ]] ||
+    fail "a root AGENTS.md through a directory link ($target) is read and counted: $STATUS $BODY"
+done
+
 
 via_outside() { agents_via ../../outside; }
 via_absolute() { agents_via /tmp; }
 via_dangling() { agents_via v3; }
+via_dotdot() { agents_via missing/../v2; }
+via_file_dotdot() { agents_via v2/AGENTS.md/..; }
 via_loop() { agents_via loop; ln -s current docs/loop; }
-for target in outside absolute dangling loop; do
+for target in outside absolute dangling dotdot file_dotdot loop; do
   scenario "agents-via-dir-link-$target" only_readme "via_$target"
   [[ "$STATUS" == findings && "$BODY" == *"no readable root \`AGENTS.md\`"* ]] ||
     fail "a root AGENTS.md through a directory link ($target) is missing: $STATUS $BODY"

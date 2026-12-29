@@ -795,22 +795,36 @@ jobs:
 
           // links anywhere in the path, as the file system resolves them; the scorer follows only the last component,
           // so everything but the root AGENTS.md keeps followLinks to stay equal to its counts
+          // a directory exists when some tracked file lies below it
+          const isDirectory = (tree: Tree, dir: string): boolean => {
+            for (const path of tree.keys()) if (path.startsWith(`${dir}/`)) return true;
+            return false;
+          };
+
+          // one component at a time: a .. after a link or a missing directory must fail as it does on disk,
+          // which a lexical normalize would hide
           const realpath = (tree: Tree, start: string): string | undefined => {
             let rest = start.split('/');
-            let done: string[] = [];
-            for (let hops = 0; rest.length > 0; ) {
-              const path = [...done, rest[0]].join('/');
-              const entry = tree.get(path);
+            const done: string[] = [];
+            let hops = 0;
+            while (rest.length > 0) {
+              const [part = '', ...tail] = rest;
+              rest = tail;
+              if (part === '' || part === '.') continue;
+              if (part === '..') {
+                if (done.length === 0 || !isDirectory(tree, done.join('/'))) return undefined;
+                done.pop();
+                continue;
+              }
+              const entry = tree.get([...done, part].join('/'));
               if (entry?.mode !== SYMLINK) {
-                done.push(rest[0] ?? '');
-                rest = rest.slice(1);
+                done.push(part);
                 continue;
               }
               hops += 1;
-              const next = hops > MAX_SYMLINK_HOPS ? undefined : step(path, blobText(entry));
-              if (next === undefined) return undefined;
-              rest = [...(next === '.' ? [] : next.split('/')), ...rest.slice(1)];
-              done = [];
+              const target = blobText(entry);
+              if (hops > MAX_SYMLINK_HOPS || posix.isAbsolute(target)) return undefined;
+              rest = [...target.split('/'), ...rest];
             }
             const resolved = done.join('/');
             return tree.has(resolved) ? resolved : undefined;
@@ -980,38 +994,48 @@ jobs:
               }
               return renames.get(key) ?? false;
             };
-            let claudeRenames: Rename[] | undefined;
-            const gitRenamed = (from: string, to: string): boolean => {
-              claudeRenames ??= renamesIn(git(['diff', '--find-renames', '--name-status', '-z', `${headSha}^1`, headSha])).filter(
-                (move) => CLAUDE_MD.test(move.from) && CLAUDE_MD.test(move.to),
-              );
-              return claudeRenames.some((move) => move.from === from && move.to === to);
+            // git pairs edited copies by similarity across the whole diff, so a template copy can take a moved file's
+            // pairing; each pair is diffed alone, and matching runs in passes: moves that kept their AGENTS.md beside
+            // them, then identical files, then edited renames
+            const pairRenamed = (from: string, to: string): boolean => {
+              const key = `claude\0${from}\0${to}`;
+              if (!renames.has(key)) {
+                const output = git(['diff', '--find-renames', '--name-status', '-z', `${headSha}^1`, headSha, '--', `:(literal)${from}`, `:(literal)${to}`]);
+                renames.set(key, renamesIn(output).some((move) => move.from === from && move.to === to));
+              }
+              return renames.get(key) ?? false;
             };
             const removed = [...base.claudeMds].filter(([path, entry]) => !head.claudeMds.has(path) && entry.mode !== SYMLINK);
-            const canMove = (from: string, to: string): boolean => {
+            const canMove = (from: string, to: string, pass: number): boolean => {
               const beside = sibling(to);
-              return (
-                (base.claudeMds.get(from)?.blob === head.claudeMds.get(to)?.blob || gitRenamed(from, to)) &&
-                (!head.tree.has(beside) || sibling(from) === beside || agentsMoved(sibling(from), beside))
-              );
+              const keptAgents = head.tree.has(beside) && (sibling(from) === beside || agentsMoved(sibling(from), beside));
+              if (head.tree.has(beside) && !keptAgents) return false;
+              if (pass === 0 && !keptAgents) return false;
+              const same = base.claudeMds.get(from)?.blob === head.claudeMds.get(to)?.blob;
+              return same || (pass !== 1 && pairRenamed(from, to));
             };
             const movedTo = new Map<string, string>();
-            const claim = (to: string, tried: Set<string>): boolean =>
+            const claim = (to: string, tried: Set<string>, pass: number): boolean =>
               removed.some(([from]) => {
-                if (tried.has(from) || !canMove(from, to)) return false;
+                if (tried.has(from) || !canMove(from, to, pass)) return false;
                 tried.add(from);
                 const holder = movedTo.get(from);
-                if (holder !== undefined && !claim(holder, tried)) return false;
+                if (holder !== undefined && !claim(holder, tried, pass)) return false;
                 movedTo.set(from, to);
                 return true;
               });
-            const moved = (path: string, entry: Entry): boolean => entry.mode !== SYMLINK && claim(path, new Set());
+            const additions = [...head.claudeMds].filter(([path, entry]) => !base.claudeMds.has(path) && entry.mode !== SYMLINK);
+            // an augmenting claim never unmatches an addition, so a later pass keeps every earlier move
+            for (const pass of [0, 1, 2]) {
+              for (const [to] of additions) if (![...movedTo.values()].includes(to)) claim(to, new Set(), pass);
+            }
+            const moved = new Set(movedTo.values());
             const isLinkToAgentsMd = (path: string, entry: Entry): boolean => {
               if (entry.mode !== SYMLINK || step(path, blobText(entry)) !== sibling(path)) return false;
               const resolved = followLinks(head.tree, sibling(path));
               return resolved !== undefined && read(head.tree, resolved) !== undefined;
             };
-            const newClaudeMds = [...head.claudeMds].filter(([path, entry]) => !base.claudeMds.has(path) && !moved(path, entry));
+            const newClaudeMds = [...head.claudeMds].filter(([path]) => !base.claudeMds.has(path) && !moved.has(path));
             const links = newClaudeMds.filter(([path, entry]) => isLinkToAgentsMd(path, entry)).map(([path]) => path);
             const added = newClaudeMds.filter(([path, entry]) => !isLinkToAgentsMd(path, entry)).map(([path]) => path);
             if (links.length > 0) {
