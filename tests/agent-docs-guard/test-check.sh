@@ -335,9 +335,9 @@ for target in outside absolute dangling dotdot file_dotdot loop; do
     fail "a root AGENTS.md through a directory link ($target) is missing: $STATUS $BODY"
 done
 
-edit_claude() { echo y >> CLAUDE.md; }
+edit_claude() { echo 'Run y.' >> CLAUDE.md; }
 scenario claude-kept with_claude edit_claude
-[[ "$BODY" == *"adds text to <code>CLAUDE.md</code> (+2 B)"* && "$BODY" != *"PR adds <code>"* ]] || fail "an existing CLAUDE.md is not new: $STATUS $BODY"
+[[ "$BODY" == *"adds text to <code>CLAUDE.md</code> (+7 B)"* && "$BODY" != *"PR adds <code>"* ]] || fail "an existing CLAUDE.md is not new: $STATUS $BODY"
 
 remove_agents() { rm AGENTS.md; }
 scenario agents-deleted big_1000 remove_agents
@@ -473,7 +473,7 @@ long_change() {
     echo "own rules $i" > "$(long_dir stub "$i")/CLAUDE.md"
     echo "$i" > "$(long_dir shadow "$i")/AGENTS.md"
     ln -sf CLAUDE.md "$(long_dir newlink "$i")/AGENTS.md"
-    echo more >> "$(long_dir grown "$i")/CLAUDE.md"
+    echo more rules >> "$(long_dir grown "$i")/CLAUDE.md"
     : > "$(long_dir emptied "$i")/AGENTS.md"
     for kind in added addedlink addedreversed; do
       dir="$(long_dir "$kind" "$i")"
@@ -595,7 +595,7 @@ scenario contact-empty big_1000 add_claudes
 
 with_packages() { big 1000; mkdir pkg; echo x > pkg/AGENTS.md; echo rules > pkg/CLAUDE.md; }
 with_import_package() { with_packages; printf '@AGENTS.md\n\nRun yarn.\n' > pkg/CLAUDE.md; }
-add_rules() { repeat 6000 >> pkg/CLAUDE.md; }
+add_rules() { repeat 6000 | sed 's/x/ /3' >> pkg/CLAUDE.md; }
 for base in with_packages with_import_package; do
   scenario "claude-grows-$base" "$base" add_rules
   [[ "$STATUS" == findings && "$BODY" == *"This PR adds text to <code>pkg/CLAUDE.md</code> (+6,000 B)"* && "$BODY" != *"still has"* ]] ||
@@ -606,17 +606,29 @@ fix_typo() { printf 'Set the environment first.\nThen run the tests and read the
 add_final_newline() { printf '\n' >> pkg/CLAUDE.md; }
 to_crlf() { printf 'Set the enviroment first.\r\nThen run the tests and read the log.\r\n' > pkg/CLAUDE.md; }
 reflow() { printf 'Set the enviroment first.\nThen run the tests\n\nand read the log.\n' > pkg/CLAUDE.md; }
-for edit in fix_typo add_final_newline to_crlf reflow; do
+fix_typo_and_wrap() { printf 'Set the environment first.\nThen run the tests\nand read the log.\n' > pkg/CLAUDE.md; }
+add_pointer_line() { printf '\n@AGENTS.md\n' >> pkg/CLAUDE.md; }
+for edit in fix_typo add_final_newline to_crlf reflow fix_typo_and_wrap add_pointer_line; do
   scenario "claude-$edit" with_typo "$edit"
   [[ "$STATUS" == note && "$BODY" == *"still has <code>pkg/CLAUDE.md</code>"* && "$BODY" != *"adds text"* ]] ||
     fail "an edit that adds no rule is only noted ($edit): $STATUS $BODY"
 done
 add_short_rule() { echo 'Use bun.' >> pkg/CLAUDE.md; }
 extend_line() { printf 'Set the enviroment first, never push to main and always ask before you deploy.\nThen run the tests and read the log.\n' > pkg/CLAUDE.md; }
-for edit in add_short_rule extend_line; do
+replace_line() { printf 'Set the enviroment first.\nNever push to main, always ask before you deploy.\n' > pkg/CLAUDE.md; }
+join_and_add() { printf 'Set the enviroment first. Then run the tests and read the log.\nNever push to main.\n' > pkg/CLAUDE.md; }
+for edit in add_short_rule extend_line replace_line join_and_add; do
   scenario "claude-$edit" with_typo "$edit"
   [[ "$STATUS" == findings && "$BODY" == *"This PR adds text to <code>pkg/CLAUDE.md</code>"* ]] ||
     fail "a rule added on a new or an existing line is this PR's change ($edit): $STATUS $BODY"
+done
+with_table() { with_packages; printf '> Read this page first and then run it.\n\n|a|b|\n|-|-|\n|x|[y](https://a.example/1)|\n' > pkg/CLAUDE.md; }
+align_table() { printf '> Read this page first and then run it.\n\n| a                              | b |\n| ------------------------------ | - |\n| x                              | [y](https://a.example/1) |\n' > pkg/CLAUDE.md; }
+rewrap_quote() { printf '> Read this page first\n> and then run it.\n\n|a|b|\n|-|-|\n|x|[y](https://a.example/1)|\n' > pkg/CLAUDE.md; }
+change_link() { printf '> Read this page first and then run it.\n\n|a|b|\n|-|-|\n|x|[y](https://a.example/a/much/longer/path/to/the/same/page/of/the/docs)|\n' > pkg/CLAUDE.md; }
+for edit in align_table rewrap_quote change_link; do
+  scenario "claude-$edit" with_table "$edit"
+  [[ "$STATUS" == note && "$BODY" != *"adds text"* ]] || fail "a layout or link edit is only noted ($edit): $STATUS $BODY"
 done
 to_pointer() { echo @AGENTS.md > pkg/CLAUDE.md; }
 scenario claude-becomes-pointer with_packages to_pointer

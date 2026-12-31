@@ -756,7 +756,7 @@ jobs:
           // every removed file is diffed against every added one, and the step has a time limit
           const MAX_MOVE_FILES = 50;
           const MAX_MOVE_DIFFS = 1000;
-          const MAX_TYPO_CHARS = 40;
+          const MIN_NEW_WORDS = 2;
 
           const git = (args: string[]): Buffer => execFileSync('git', args, { maxBuffer: 1 << 30 });
 
@@ -1162,12 +1162,24 @@ jobs:
               const before = baseLinks.get(movedFrom.get(path) ?? path) ?? [];
               return movedFrom.has(path) && before.length > 0 ? undefined : linksTo(path).find((agents) => !before.includes(agents));
             };
-            // a typo fix, a reflow or new line endings can add bytes without adding a rule
-            const gainsText = (was: string, now: string): boolean => {
-              const words = (text: string): number => text.replace(/\s+/g, '').length;
-              const lines = (text: string): number => text.split('\n').filter((line) => line.trim() !== '').length;
-              const gained = words(now) - words(was);
-              return gained > MAX_TYPO_CHARS || (gained > 0 && lines(now) > lines(was));
+            // a typo fix, a reflow, a new link target or a pointer can add bytes without adding a rule
+            const gainsRule = (was: string, now: string): boolean => {
+              const words = (text: string): string[] =>
+                text
+                  .split('\n')
+                  .filter((line) => !POINTER.test(line.trim()))
+                  .join('\n')
+                  .replace(/https?:\/\/\S+/g, ' ')
+                  .toLowerCase()
+                  .match(/[\p{L}\p{N}]+/gu) ?? [];
+              const known = new Map<string, number>();
+              for (const word of words(was)) known.set(word, (known.get(word) ?? 0) + 1);
+              const fresh = words(now).filter((word) => {
+                const left = known.get(word) ?? 0;
+                known.set(word, left - 1);
+                return left <= 0;
+              });
+              return fresh.length >= MIN_NEW_WORDS;
             };
             const overwritten: string[] = [];
             const shadowing: string[] = [];
@@ -1180,8 +1192,8 @@ jobs:
               const before = movedFrom.get(path) ?? path;
               const was = base.claudeMds.get(before);
               const changed = was !== undefined && (was.blob !== entry.blob || was.mode !== entry.mode);
-              const textWas = textAt(base.tree, before) ?? '';
-              const textNow = textAt(head.tree, path) ?? '';
+              const textWas = changed ? (textAt(base.tree, before) ?? '') : '';
+              const textNow = changed ? (textAt(head.tree, path) ?? '') : '';
               const extra = Buffer.byteLength(textNow) - Buffer.byteLength(textWas);
               const agentsBefore = (): string | undefined => (baseLinks.get(before) ?? []).includes(sibling(before)) ? undefined : textAt(base.tree, sibling(before));
               if (newLink(path) !== undefined) linkedNow.push(path);
@@ -1192,7 +1204,7 @@ jobs:
                 !hasContent(agentsBefore()) &&
                 deference(path, entry) === 0
               ) shadowing.push(path);
-              else if (changed && extra > 0 && gainsText(textWas, textNow) && deference(path, entry) < 2) grown.push(`${code(path)} (+${bytes(extra)})`);
+              else if (extra > 0 && gainsRule(textWas, textNow) && deference(path, entry) < 2) grown.push(`${code(path)} (+${bytes(extra)})`);
               else remaining.push(path);
             }
             if (overwritten.length > 0) {
