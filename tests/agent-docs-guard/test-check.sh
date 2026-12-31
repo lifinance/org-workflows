@@ -16,6 +16,7 @@ run_check() {
     BUDGET_OVERRIDES='{ "lifinance/lifi-infrastructure": 16384 }' GUIDE_URL=https://example.com/guide \
     node "$TMP/guard/guard.ts" check "$TMP/result.json")
   { read -r STATUS; BODY="$(cat)"; } < <(jq -r '.status, .body' "$TMP/result.json")
+  SUMMARY_NOTES="$(jq -r '.summaryNotes // ""' "$TMP/result.json")"
 }
 
 # scenario <name> <base setup> <head change>: each step is a command run inside the repository
@@ -354,8 +355,174 @@ scenario broken-link readme break_link
 
 edit_readme() { echo more >> README.md; }
 with_legacy_claude() { big 1000; echo x > CLAUDE.md; }
-scenario claude-remains with_legacy_claude edit_readme
-[[ "$STATUS" == note && "$BODY" == *"still has <code>CLAUDE.md</code>"* ]] || fail "an existing CLAUDE.md is a note: $STATUS $BODY"
+scenario claude-remains-untouched with_legacy_claude edit_readme
+[[ "$STATUS" == clean && "$BODY" != *"still has"* && "$SUMMARY_NOTES" == *"still has <code>CLAUDE.md</code>"* ]] ||
+  fail "an existing CLAUDE.md the PR leaves alone goes to the step summary only: $STATUS $BODY $SUMMARY_NOTES"
+
+grow_over_by_import() { repeat 9000 > docs/ops.md; }
+with_legacy_and_ops() { with_legacy_claude; mkdir docs; echo x > docs/ops.md; echo @docs/ops.md >> AGENTS.md; }
+scenario claude-remains-other-finding with_legacy_and_ops grow_over_by_import
+[[ "$STATUS" == findings && "$BODY" != *"still has"* && "$SUMMARY_NOTES" == *"still has <code>CLAUDE.md</code>"* ]] ||
+  fail "another finding does not bring the CLAUDE.md note into the comment: $STATUS $BODY $SUMMARY_NOTES"
+
+edit_agents() { echo more >> AGENTS.md; }
+add_sub_agents() { mkdir sub; echo x > sub/AGENTS.md; }
+with_legacy_and_second() { with_legacy_claude; mkdir sub; echo x > sub/CLAUDE.md; }
+delete_second() { git rm -q sub/CLAUDE.md; }
+rename_second() { git mv sub other; }
+for change in edit_claude edit_agents add_sub_agents delete_second rename_second; do
+  scenario "claude-remains-$change" with_legacy_and_second "$change" 2> /dev/null || fail "$change did not run"
+  [[ "$BODY" == *"still has <code>CLAUDE.md</code>"* && -z "$SUMMARY_NOTES" ]] ||
+    fail "a PR that touches an agent doc gets the CLAUDE.md note ($change): $STATUS $BODY"
+done
+
+with_stub() { big 1000; echo @AGENTS.md > CLAUDE.md; }
+with_link() { big 1000; ln -s AGENTS.md CLAUDE.md; }
+with_import_and_rules() { big 1000; printf '# Claude\n\n@AGENTS.md\n\nRun yarn.\n' > CLAUDE.md; }
+real_rules() { rm CLAUDE.md; printf '# Claude rules\n\nUse bazel, never make.\n' > CLAUDE.md; }
+stub_plus_rules() { rm CLAUDE.md; printf '@AGENTS.md\n\nUse bazel, never make.\n' > CLAUDE.md; }
+link_elsewhere() { rm CLAUDE.md; echo x > other.md; ln -s other.md CLAUDE.md; }
+for pair in stub:real_rules stub:stub_plus_rules stub:link_elsewhere link:real_rules link:link_elsewhere import_and_rules:real_rules; do
+  scenario "claude-pointer-lost-$pair" "with_${pair%:*}" "${pair#*:}"
+  [[ "$STATUS" == findings && "$BODY" == *"This PR turns <code>CLAUDE.md</code> from a pointer"* && "$BODY" != *"still has"* ]] ||
+    fail "a CLAUDE.md that stops pointing at AGENTS.md is a finding ($pair): $STATUS $BODY"
+done
+
+link_to_stub() { rm CLAUDE.md; echo @AGENTS.md > CLAUDE.md; }
+scenario claude-pointer-kept with_link link_to_stub
+[[ "$STATUS" == note && "$BODY" == *"still has <code>CLAUDE.md</code>"* ]] || fail "a link that becomes a stub still points at AGENTS.md: $STATUS $BODY"
+
+only_claude() { printf '# Claude rules\n\nRun yarn.\n' > CLAUDE.md; }
+scenario agents-added-beside-claude only_claude big_1000
+[[ "$STATUS" == findings && "$BODY" == *"adds an \`AGENTS.md\` beside <code>CLAUDE.md</code>"* && "$BODY" != *"still has"* ]] ||
+  fail "an AGENTS.md added beside an old CLAUDE.md is a finding: $STATUS $BODY"
+
+only_stub() { echo @AGENTS.md > CLAUDE.md; }
+scenario agents-added-beside-stub only_stub big_1000
+[[ "$STATUS" == note ]] || fail "an AGENTS.md added beside a stub that reads it is not shadowed: $STATUS $BODY"
+
+empty_agents() { : > AGENTS.md; }
+blank_agents() { printf '  \n\t\n\n' > AGENTS.md; }
+bom_agents() { printf '\xef\xbb\xbf\n' > AGENTS.md; }
+for blank in empty blank bom; do
+  scenario "agents-$blank" big_1000 "${blank}_agents"
+  [[ "$STATUS" == findings && "$BODY" == *"leaves the root \`AGENTS.md\` empty"* && "$BODY" != *"short"* ]] ||
+    fail "an AGENTS.md with only white space counts as missing ($blank): $STATUS $BODY"
+done
+scenario agents-empty-already empty_agents edit_readme
+[[ "$STATUS" == findings && "$BODY" == *"no readable root \`AGENTS.md\`: the file is empty"* ]] ||
+  fail "an AGENTS.md that was empty before is not this PR's change: $STATUS $BODY"
+[[ "$(heredoc GUARD_TS)" != *"even if short"* && "$(heredoc GUARD_TS)" != *"even a short one"* ]] || fail "no wording invites an empty file"
+
+template() { printf '%s\n# service-name\n' '<!-- ai-readiness:template: adapt this file to the repo, then delete this line. -->' > AGENTS.md; }
+template_late() { printf '# title\n\n  # ai-readiness:template adapt me\n' > AGENTS.md; }
+for kind in template template_late; do
+  scenario "agents-$kind" readme "$kind"
+  [[ "$STATUS" == findings && "$BODY" == *"still the unedited template"* ]] || fail "the unadapted template is a finding ($kind): $STATUS $BODY"
+done
+# shellcheck disable=SC2016 # backticks are markdown
+template_mention() { printf '# Repo\n\nSee # ai-readiness:template and `ai-readiness:template`.\n//ai-readiness:template\n#ai-readiness:template\n' > AGENTS.md; }
+scenario agents-template-mention readme template_mention
+[[ "$STATUS" == clean ]] || fail "a mention of the template marker is not the marker line: $STATUS $BODY"
+scenario agents-template-already template edit_readme
+[[ "$STATUS" == clean && "$SUMMARY_NOTES" == *"still the unedited template"* ]] ||
+  fail "a template the PR leaves alone goes to the step summary only: $STATUS $BODY $SUMMARY_NOTES"
+
+vendor_1500() { local i; for i in {1..1500}; do mkdir -p "third_party/some-vendored-package-$i"; echo "$i" > "third_party/some-vendored-package-$i/CLAUDE.md"; done; }
+scenario claude-1500 big_1000 vendor_1500
+[[ "$STATUS" == findings && "$BODY" == *" and 1,480 more."* ]] || fail "20 paths and the rest as a number: $STATUS ${BODY:0:3000}"
+[[ "$(grep -o '<code>third' <<< "$BODY" | wc -l)" -eq 20 ]] || fail "20 paths are listed: ${BODY:0:3000}"
+vendor_1500_base() { big 1000; vendor_1500; }
+scenario claude-1500-remain vendor_1500_base edit_agents
+[[ "$STATUS" == note && "$BODY" == *" and 1,480 more."* ]] || fail "remaining files are capped too: $STATUS ${BODY:0:3000}"
+
+# every list full of long names that grow sixfold when escaped, plus long headings and a long contact
+long_dir() { local pad; printf -v pad '%*s' 200 ''; printf '%s/%s/%s%s' "$1" "${pad// /|}" "${pad// /|}" "$2"; }
+long_base() {
+  local i dir
+  big 1000
+  for i in {1..25}; do
+    for kind in keep stub shadow newlink; do
+      dir="$(long_dir "$kind" "$i")"
+      mkdir -p "$dir"
+      [[ "$kind" == shadow ]] || echo "$i" > "$dir/AGENTS.md"
+      echo "rules $i" > "$dir/CLAUDE.md"
+      [[ "$kind" != stub ]] || echo @AGENTS.md > "$dir/CLAUDE.md"
+    done
+  done
+}
+long_change() {
+  local i dir section
+  for i in {1..25}; do
+    echo "own rules $i" > "$(long_dir stub "$i")/CLAUDE.md"
+    echo "$i" > "$(long_dir shadow "$i")/AGENTS.md"
+    ln -sf CLAUDE.md "$(long_dir newlink "$i")/AGENTS.md"
+    for kind in added addedlink addedreversed; do
+      dir="$(long_dir "$kind" "$i")"
+      mkdir -p "$dir"
+      case "$kind" in
+        added) echo "new $i" > "$dir/CLAUDE.md" ;;
+        addedlink) echo "$i" > "$dir/AGENTS.md"; ln -s AGENTS.md "$dir/CLAUDE.md" ;;
+        *) echo "new $i" > "$dir/CLAUDE.md"; ln -s CLAUDE.md "$dir/AGENTS.md" ;;
+      esac
+    done
+    echo "@$(long_dir added "$i")/CLAUDE.md" >> AGENTS.md
+  done
+  printf -v section '%*s' 200 ''
+  for i in 1 2 3; do printf '\n## %s\n' "${section// /[}"; repeat 3000; done >> AGENTS.md
+}
+FEEDBACK_CONTACT="$(repeat 5000)" scenario comment-limit long_base long_change
+for part in "This PR adds <code>added/" "a link to the" "(<code>added" "This PR turns" "adds an \`AGENTS.md\` beside" "moves the agent instructions" "still has" "Counted:"; do
+  [[ "$BODY" == *"$part"* ]] || fail "the longest comment has every part ($part): ${BODY:0:3000}"
+done
+(($(LC_ALL=C wc -c <<< "$BODY") < 65000)) || fail "the longest comment fits GitHub's limit: $(LC_ALL=C wc -c <<< "$BODY")"
+
+reverse_link() { git mv AGENTS.md CLAUDE.md; ln -s CLAUDE.md AGENTS.md; }
+scenario agents-link-to-claude big_1000 reverse_link
+[[ "$STATUS" == findings && "$BODY" == *"adds <code>CLAUDE.md</code> (<code>AGENTS.md</code> is a link to it)"* && "$BODY" == *"replace the link with the content, then delete"* ]] ||
+  fail "an AGENTS.md that is a link to a new CLAUDE.md gets its own advice: $STATUS $BODY"
+reverse_docs() { mkdir docs; git mv AGENTS.md docs/CLAUDE.md; ln -s docs/CLAUDE.md AGENTS.md; }
+scenario agents-link-to-docs-claude big_1000 reverse_docs
+[[ "$BODY" == *"<code>docs/CLAUDE.md</code> (<code>AGENTS.md</code> is a link to it)"* ]] || fail "a root AGENTS.md linked to a nested CLAUDE.md: $STATUS $BODY"
+reverse_existing() { rm AGENTS.md; ln -s CLAUDE.md AGENTS.md; }
+scenario agents-becomes-link-to-claude with_legacy_claude reverse_existing
+[[ "$STATUS" == findings && "$BODY" == *"moves the agent instructions into <code>CLAUDE.md</code>"* && "$BODY" == *"replace the link with the content"* ]] ||
+  fail "an AGENTS.md that becomes a link to an old CLAUDE.md is a finding: $STATUS $BODY"
+with_reversed() { echo rules > CLAUDE.md; ln -s CLAUDE.md AGENTS.md; }
+scenario agents-link-to-claude-already with_reversed edit_claude
+[[ "$STATUS" == note && "$BODY" == *"replace the link with the content"* && "$BODY" != *"delete the file"* ]] ||
+  fail "the note for an old reversed link does not break AGENTS.md: $STATUS $BODY"
+
+lower_agents() { git mv AGENTS.md agents.md; }
+scenario agents-lower big_1000 lower_agents
+[[ "$STATUS" == findings && "$BODY" == *"under the name <code>agents.md</code>"* && "$BODY" == *"\`git mv agents.md AGENTS.md\`"* && "$BODY" != *deletes* ]] ||
+  fail "a rename to agents.md prints the git mv: $STATUS $BODY"
+agents_folder() { rm AGENTS.md; mkdir AGENTS.md; echo x > AGENTS.md/intro.md; }
+scenario agents-folder big_1000 agents_folder
+[[ "$STATUS" == findings && "$BODY" == *"with a folder of that name"* ]] || fail "a folder named AGENTS.md is named as the cause: $STATUS $BODY"
+scenario agents-broken-link-cause big_1000 break_agents
+[[ "$STATUS" == findings && "$BODY" == *"a link to <code>missing.md</code>, which does not lead to a file"* ]] || fail "a broken link names its target: $STATUS $BODY"
+
+packages() { local i; big 1000; for ((i = 1; i <= $1; i++)); do mkdir -p "old/p$i"; { printf 'Rule %s.\n' 1 2 3 4 5 6 7 8; echo "Package $i."; } > "old/p$i/CLAUDE.md"; done; }
+packages_50() { packages 50; }
+packages_51() { packages 51; }
+move_packages() { local file; git mv old new; for file in new/*/CLAUDE.md; do echo edited >> "$file"; done; }
+scenario claude-move-51 packages_51 move_packages
+[[ "$STATUS" == findings && "$BODY" == *"More than 50 \`CLAUDE.md\` files"*"moves were not matched"* && "$BODY" == *"This PR adds"*" and 31 more"* ]] ||
+  fail "above 50 files moves are not matched, and the comment says so: $STATUS $BODY"
+scenario claude-move-50 packages_50 move_packages
+[[ "$STATUS" == note && "$BODY" != *"not matched"* ]] || fail "50 moved files are still matched: $STATUS $BODY"
+
+FEEDBACK_CONTACT='#ai-help' scenario contact big_1000 add_claudes
+[[ "$BODY" == *$'\n\nWrong or unclear? Tell #ai-help.' ]] || fail "the comment ends with the contact: $BODY"
+FEEDBACK_CONTACT='#ai-help' scenario contact-clean big_1000 edit_readme
+[[ "$STATUS" == clean && "$BODY" == *$'\n\nWrong or unclear? Tell #ai-help.' ]] || fail "a resolved comment ends with the contact: $BODY"
+scenario contact-empty big_1000 add_claudes
+[[ "$BODY" != *"Wrong or unclear"* ]] || fail "no contact, no line: $BODY"
+[[ "$(yq '.on.workflow_call.inputs.feedback-contact | .type + ":" + .default' "$WORKFLOW")" == "string:" ]] || fail "feedback-contact is an optional string, empty by default"
+# shellcheck disable=SC2016 # a literal workflow expression
+[[ "$(yq '.jobs.agent-docs.steps[] | select(.id == "count") | .env.FEEDBACK_CONTACT' "$WORKFLOW")" == '${{ inputs.feedback-contact }}' ]] ||
+  fail "the count step reads feedback-contact"
 
 # an unknown commit is an error, never a clean result
 if (cd "$TMP/no-docs" && HEAD_SHA=0000000000000000000000000000000000000000 \
@@ -376,5 +543,19 @@ PATH="$TMP/bin:$PATH" RESULT="$TMP/clean.json" RUNNER_TEMP="$TMP" GITHUB_STEP_SU
   MARKER='<!-- agent-docs-guard -->' REPO=lifinance/example PR=1 bash "$TMP/comment.sh" > /dev/null
 [[ "$(cat "$TMP/summary.md")" == *"No findings: 1 B at head."* && "$(cat "$TMP/summary.md")" != *Resolved* ]] ||
   fail "a first clean run's summary: $(cat "$TMP/summary.md")"
+
+comment_step() {
+  : > "$TMP/summary.md"
+  PATH="$TMP/bin:$PATH" RESULT="$1" RUNNER_TEMP="$TMP" GITHUB_STEP_SUMMARY="$TMP/summary.md" \
+    MARKER='<!-- agent-docs-guard -->' REPO=lifinance/example PR=1 bash "$TMP/comment.sh" > /dev/null
+}
+printf '#!/usr/bin/env bash\n[[ "$*" == *--paginate* ]] && echo "[]" || echo "$*" >> "%s"\n' "$TMP/posted" > "$TMP/bin/gh"
+jq -n '{ status: "clean", summary: "1 B at head", body: "Resolved", summaryNotes: "- Note: still has" }' > "$TMP/quiet.json"
+comment_step "$TMP/quiet.json"
+[[ ! -e "$TMP/posted" && "$(cat "$TMP/summary.md")" == *"- Note: still has"* ]] ||
+  fail "a summary note posts no comment: $(cat "$TMP/posted" "$TMP/summary.md")"
+jq -n '{ status: "note", summary: "1 B at head", body: "Body", summaryNotes: "" }' > "$TMP/note.json"
+comment_step "$TMP/note.json"
+[[ -s "$TMP/posted" && "$(cat "$TMP/summary.md")" != *"Not in the PR comment"* ]] || fail "a note is still posted: $(cat "$TMP/summary.md")"
 
 printf 'test-check: ok\n'

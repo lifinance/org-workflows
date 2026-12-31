@@ -14,6 +14,12 @@ on:
     types: [ opened, synchronize, reopened, edited ]
   merge_group:
     types: [ checks_requested ]
+  workflow_call:
+    inputs:
+      feedback-contact:
+        description: Whom to tell when the comment is wrong or unclear, for example a channel or a team. Empty leaves the line out.
+        type: string
+        default: ""
 
 permissions: { }
 
@@ -21,7 +27,7 @@ permissions: { }
 # a title or body edit runs nothing, so it gets its own group and never cancels a real run
 concurrency:
   group: >-
-    ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{
+    agent-docs-guard-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{
     github.event.action == 'edited' && github.event.changes.base == null && format('-edit-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
@@ -74,6 +80,7 @@ jobs:
           # the docs.budget max_kb overrides of ai-readiness repos.yaml, in bytes
           BUDGET_OVERRIDES: '{ "lifinance/lifi-infrastructure": 16384 }'
           GUIDE_URL: https://github.com/lifinance/ai-readiness/blob/main/standard/STANDARD.md
+          FEEDBACK_CONTACT: ${{ inputs.feedback-contact }}
         run: |
           set -euo pipefail
           guard="$RUNNER_TEMP/agent-docs-guard"
@@ -739,6 +746,17 @@ jobs:
           const IMPORT_TOKEN = /(?<=^|\s)@((?:[^\s\\]|\\ )+)/g;
           // any case: Claude Code finds claude.md on a case-insensitive file system
           const CLAUDE_MD = /(^|\/)claude\.md$/i;
+          const AGENT_DOC = /(^|\/)(?:claude|agents)\.md$/i;
+          const POINTER = /^@(?:\.\/)?AGENTS\.md$/;
+          // the ai-readiness scorer's own marker rule
+          const TEMPLATE_MARKER = /^[^\S\n]*(?:#|<!--) ai-readiness:template/m;
+          const MAX_LISTED = 20;
+          // GitHub rejects a comment over 65,536 characters: nine lists at this size leave room for the prose
+          const MAX_LIST_BYTES = 4000;
+          const MAX_PATH_CHARS = 300;
+          const MAX_CONTACT_CHARS = 300;
+          // every removed file is diffed against every added one, and the step has a time limit
+          const MAX_MOVE_FILES = 50;
 
           const git = (args: string[]): Buffer => execFileSync('git', args, { maxBuffer: 1 << 30 });
 
@@ -909,17 +927,21 @@ jobs:
             });
           };
 
-          type Snapshot = { tree: Tree; files: LoadedDoc[]; total: number; claudeMds: Map<string, Entry>; agentsMd: boolean };
+          const hasContent = (text: string | undefined): boolean => text !== undefined && text.trim() !== '';
+
+          type Snapshot = { tree: Tree; files: LoadedDoc[]; total: number; claudeMds: Map<string, Entry>; rootText: string | undefined; agentsMd: boolean };
 
           const snapshot = (sha: string, parse: Parse): Snapshot => {
             const tree = treeAt(sha);
             const files = loadAgentDocs(tree, parse);
+            const rootText = loadRoot(tree, 'AGENTS.md')?.text;
             return {
               tree,
               files,
               total: files.reduce((sum, file) => sum + file.bytes, 0),
               claudeMds: new Map([...tree].filter(([path]) => CLAUDE_MD.test(path)).sort(([a], [b]) => (a < b ? -1 : 1))),
-              agentsMd: loadRoot(tree, 'AGENTS.md') !== undefined,
+              rootText,
+              agentsMd: hasContent(rootText),
             };
           };
 
@@ -934,7 +956,22 @@ jobs:
               .replace(/:\/\//g, ':\u200b//')
               .replace(/(www)\./gi, '$1\u200b.')
               .replace(/[@`*_[\]\\|"#~]/g, (char) => `&#${char.charCodeAt(0)};`);
-          const code = (path: string): string => `<code>${html(path)}</code>`;
+          const code = (path: string): string => {
+            const chars = [...path];
+            const half = MAX_PATH_CHARS / 2;
+            return `<code>${html(chars.length > MAX_PATH_CHARS ? `${chars.slice(0, half).join('')}…${chars.slice(-half).join('')}` : path)}</code>`;
+          };
+          const list = (items: string[]): string => {
+            const shown: string[] = [];
+            let size = 0;
+            for (const item of items.slice(0, MAX_LISTED)) {
+              size += Buffer.byteLength(item, 'utf8') + 2;
+              if (size > MAX_LIST_BYTES && shown.length > 0) break;
+              shown.push(item);
+            }
+            const rest = items.length - shown.length;
+            return shown.join(', ') + (rest > 0 ? ` and ${rest.toLocaleString('en-US')} more` : '');
+          };
           const bytes = (count: number): string => `${count.toLocaleString('en-US')} B`;
 
           const budgetFor = (repo: string): number => {
@@ -945,7 +982,7 @@ jobs:
 
           const softLimit = (budget: number): number => Math.round((budget * 7500) / DEFAULT_BUDGET);
 
-          type Result = { status: 'findings' | 'note' | 'clean'; body: string; summary: string };
+          type Result = { status: 'findings' | 'note' | 'clean'; body: string; summary: string; summaryNotes: string };
 
           const check = (parse: Parse): Result => {
             // HEAD_SHA is the PR merge commit: its first parent is the base tip it was merged onto
@@ -956,6 +993,7 @@ jobs:
             const grows = head.total > base.total;
             const findings: string[] = [];
             const notes: string[] = [];
+            const summaryNotes: string[] = [];
             // a moved CLAUDE.md, identical or one git pairs as an edited rename, is not new, but one removal excuses only
             // one addition; a moved link points somewhere new.
             // Stubs share one blob, so beside an AGENTS.md a move also needs that AGENTS.md to have moved with it:
@@ -1026,7 +1064,8 @@ jobs:
               });
             const additions = [...head.claudeMds].filter(([path, entry]) => !base.claudeMds.has(path) && entry.mode !== SYMLINK);
             // an augmenting claim never unmatches an addition, so a later pass keeps every earlier move
-            for (const pass of [0, 1, 2]) {
+            const skipMoves = removed.length > 0 && additions.length > 0 && Math.max(removed.length, additions.length) > MAX_MOVE_FILES;
+            for (const pass of skipMoves ? [] : [0, 1, 2]) {
               for (const [to] of additions) if (![...movedTo.values()].includes(to)) claim(to, new Set(), pass);
             }
             const moved = new Set(movedTo.values());
@@ -1036,38 +1075,135 @@ jobs:
               return resolved !== undefined && read(head.tree, resolved) !== undefined;
             };
             const newClaudeMds = [...head.claudeMds].filter(([path]) => !base.claudeMds.has(path) && !moved.has(path));
-            const links = newClaudeMds.filter(([path, entry]) => isLinkToAgentsMd(path, entry)).map(([path]) => path);
-            const added = newClaudeMds.filter(([path, entry]) => !isLinkToAgentsMd(path, entry)).map(([path]) => path);
+            // the AGENTS.md that is a link through this CLAUDE.md, so deleting the CLAUDE.md would break it
+            const linkedFrom = (tree: Tree, path: string): string | undefined =>
+              [...new Set([sibling(path), 'AGENTS.md'])].find((agents) => {
+                let at: string | undefined = agents;
+                for (let hop = 0; hop < MAX_SYMLINK_HOPS && at !== undefined; hop += 1) {
+                  const target = readlink(tree, at);
+                  at = target === undefined ? undefined : step(at, target);
+                  if (at === path) return read(tree, agents) !== undefined;
+                }
+                return false;
+              });
+            const withLink = (path: string): string => `${code(path)} (${code(linkedFrom(head.tree, path) ?? '')} is a link to it)`;
+            const REPLACE_LINK =
+              'Agent instructions belong in `AGENTS.md` itself, but deleting the `CLAUDE.md` first would break that link: ' +
+              'replace the link with the content, then delete the `CLAUDE.md`.';
+            const newPaths = newClaudeMds.map(([path]) => path);
+            const linkedNew = newPaths.filter((path) => linkedFrom(head.tree, path) !== undefined);
+            const unlinked = newClaudeMds.filter(([path]) => !linkedNew.includes(path));
+            const links = unlinked.filter(([path, entry]) => isLinkToAgentsMd(path, entry)).map(([path]) => path);
+            const added = unlinked.filter(([path, entry]) => !isLinkToAgentsMd(path, entry)).map(([path]) => path);
             if (links.length > 0) {
               findings.push(
-                `- This PR adds ${links.map(code).join(', ')}, a link to the \`AGENTS.md\` beside it. No \`CLAUDE.md\` ` +
+                `- This PR adds ${list(links.map(code))}, a link to the \`AGENTS.md\` beside it. No \`CLAUDE.md\` ` +
                   'belongs in the repo, a link included: Claude Code reads that `AGENTS.md` without it. Delete the link.',
               );
             }
             if (added.length > 0) {
               findings.push(
-                `- This PR adds ${added.map(code).join(', ')}. Agent instructions belong in \`AGENTS.md\`, which Claude Code ` +
+                `- This PR adds ${list(added.map(code))}. Agent instructions belong in \`AGENTS.md\`, which Claude Code ` +
                   'and the other coding agents read. A `CLAUDE.md` beside an `AGENTS.md` makes Claude Code skip that ' +
                   '`AGENTS.md`. Move any content into an `AGENTS.md` in the same directory, then delete the `CLAUDE.md`.',
               );
             }
+            if (linkedNew.length > 0) findings.push(`- This PR adds ${list(linkedNew.map(withLink))}. ${REPLACE_LINK}`);
+            if (skipMoves) {
+              findings.push(
+                `- More than ${MAX_MOVE_FILES} \`CLAUDE.md\` files were added or removed, so moves were not matched: a moved file is listed as added.`,
+              );
+            }
+
+            // how far a CLAUDE.md defers to the AGENTS.md beside it: 2 nothing else, 1 an import among other rules, 0 not
+            const deference = (path: string, entry: Entry): number => {
+              const text = blobText(entry);
+              if (entry.mode === SYMLINK) return step(path, text) === sibling(path) ? 2 : 0;
+              if (POINTER.test(text.trim())) return 2;
+              return importsIn(parse(text)).some((token) => resolveImport(path, token) === sibling(path)) ? 1 : 0;
+            };
+            const movedFrom = new Map([...movedTo].map(([from, to]) => [to, from]));
+            const agentsText = (tree: Tree, path: string): string | undefined => {
+              const resolved = realpath(tree, path);
+              return resolved === undefined ? undefined : read(tree, resolved);
+            };
+            const overwritten: string[] = [];
+            const shadowing: string[] = [];
+            const linkedNow: string[] = [];
+            const remaining: string[] = [];
+            const remainingLinked: string[] = [];
+            for (const [path, entry] of head.claudeMds) {
+              if (newPaths.includes(path)) continue;
+              const before = movedFrom.get(path) ?? path;
+              const was = base.claudeMds.get(before);
+              const changed = was !== undefined && (was.blob !== entry.blob || was.mode !== entry.mode);
+              const linked = linkedFrom(head.tree, path) !== undefined;
+              if (linked && linkedFrom(base.tree, before) === undefined) linkedNow.push(path);
+              else if (linked) remainingLinked.push(path);
+              else if (changed && deference(path, entry) < deference(before, was)) overwritten.push(path);
+              else if (
+                hasContent(agentsText(head.tree, sibling(path))) &&
+                !hasContent(agentsText(base.tree, sibling(before))) &&
+                deference(path, entry) === 0
+              ) shadowing.push(path);
+              else remaining.push(path);
+            }
+            if (overwritten.length > 0) {
+              findings.push(
+                `- This PR turns ${list(overwritten.map(code))} from a pointer to the \`AGENTS.md\` beside it into separate ` +
+                  'instructions, so Claude Code and the other coding agents no longer read the same rules. Move the content into the ' +
+                  '`AGENTS.md` in the same directory, then delete the `CLAUDE.md`.',
+              );
+            }
+            if (shadowing.length > 0) {
+              findings.push(
+                `- This PR adds an \`AGENTS.md\` beside ${list(shadowing.map(code))}. Claude Code skips an \`AGENTS.md\` that has a ` +
+                  '`CLAUDE.md` beside it. Move any content the `AGENTS.md` lacks into it, then delete the `CLAUDE.md`.',
+              );
+            }
+            if (linkedNow.length > 0) findings.push(`- This PR moves the agent instructions into ${list(linkedNow.map(withLink))}. ${REPLACE_LINK}`);
+
             const removedRoot = base.tree.has('AGENTS.md') && !head.tree.has('AGENTS.md');
-            if ((base.agentsMd || removedRoot) && !head.agentsMd) {
-              findings.push(
-                '- This PR deletes the root `AGENTS.md` or leaves it unreadable, and it is the file every coding agent reads first. ' +
-                  'Keep it, even if short.',
-              );
-            } else if (!head.agentsMd) {
-              findings.push(
-                '- This repo has no readable root `AGENTS.md`. It is the file every coding agent reads first: add one, ' +
-                  'even a short one, with what the repo is and how to build and test it.',
-              );
+            if (!head.agentsMd) {
+              const link = readlink(head.tree, 'AGENTS.md');
+              const twin = [...head.tree.keys()].find((path) => /^agents\.md$/i.test(path));
+              const missing = 'This repo has no readable root `AGENTS.md`';
+              const contents = 'what the repo is and how to build and test it';
+              const [byThisPr, before, fix] =
+                head.rootText !== undefined
+                  ? ['This PR leaves the root `AGENTS.md` empty', `${missing}: the file is empty`, `Write in it ${contents}`]
+                  : link !== undefined
+                    ? [
+                        `This PR leaves the root \`AGENTS.md\` unreadable: it is a link to ${code(link)}, which does not lead to a file in this repo`,
+                        `${missing}: it is a link to ${code(link)}, which does not lead to a file in this repo`,
+                        'Point the link at a file in this repo, or replace it with one',
+                      ]
+                    : isDirectory(head.tree, 'AGENTS.md')
+                      ? [
+                          'This PR replaces the root `AGENTS.md` with a folder of that name',
+                          `${missing}: \`AGENTS.md\` is a folder`,
+                          `Rename the folder and add a file named \`AGENTS.md\` with ${contents}`,
+                        ]
+                      : twin !== undefined
+                        ? [
+                            `This PR leaves the root \`AGENTS.md\` under the name ${code(twin)}, and names are case-sensitive`,
+                            `${missing}: the file is named ${code(twin)}, and names are case-sensitive`,
+                            `Rename it: \`git mv ${twin} AGENTS.md\``,
+                          ]
+                        : ['This PR deletes the root `AGENTS.md`', missing, removedRoot ? 'Restore it' : `Add one with ${contents}`];
+              findings.push(`- ${base.agentsMd || removedRoot ? byThisPr : before}. It is the file every coding agent reads first. ${fix}.`);
+            } else if (TEMPLATE_MARKER.test(head.rootText ?? '')) {
+              const line =
+                'the root `AGENTS.md` is still the unedited template: it holds the `ai-readiness:template` marker line. ' +
+                'Adapt the file to this repo, then delete that line.';
+              if (head.rootText === base.rootText) summaryNotes.push(`- Note: ${line}`);
+              else findings.push(`- After this PR ${line}`);
             }
             const counted =
               head.files.length > 1
-                ? ` Counted: ${head.files
-                    .map((file) => `${code(file.path)} ${bytes(file.bytes)}${file.depth > 0 ? ' (imported)' : ''}`)
-                    .join(', ')}.`
+                ? ` Counted: ${list(
+                    head.files.map((file) => `${code(file.path)} ${bytes(file.bytes)}${file.depth > 0 ? ' (imported)' : ''}`),
+                  )}.`
                 : '';
             if (head.total > budget && grows) {
               const largest = head.files
@@ -1084,12 +1220,20 @@ jobs:
                   `[How the budget is counted](${process.env.GUIDE_URL ?? ''}).`,
               );
             }
-            const remaining = [...head.claudeMds].filter(([path]) => !newClaudeMds.some(([added]) => added === path));
+            const touched = [...new Set([...base.tree.keys(), ...head.tree.keys()])].some((path) => {
+              if (!AGENT_DOC.test(path)) return false;
+              const [was, now] = [base.tree.get(path), head.tree.get(path)];
+              return was?.blob !== now?.blob || was?.mode !== now?.mode;
+            });
+            const legacy = touched ? notes : summaryNotes;
             if (remaining.length > 0) {
-              notes.push(
-                `- Note: this repo still has ${remaining.map(([path]) => code(path)).join(', ')}. No \`CLAUDE.md\` belongs in the repo: ` +
+              legacy.push(
+                `- Note: this repo still has ${list(remaining.map(code))}. No \`CLAUDE.md\` belongs in the repo: ` +
                   'move any content into the `AGENTS.md` beside it and delete the file.',
               );
+            }
+            if (remainingLinked.length > 0) {
+              legacy.push(`- Note: this repo still has ${list(remainingLinked.map(withLink))}. ${REPLACE_LINK}`);
             }
             const title = '### Agent docs check';
             const advisory = 'This check is advisory and does not block the merge.';
@@ -1100,18 +1244,21 @@ jobs:
                   `${bytes(budget - head.total)} left of this repo's ${bytes(budget)} budget.${counted}`,
               );
             }
+            const contactName = [...(process.env.FEEDBACK_CONTACT ?? '').replace(/\s+/g, ' ').trim()].slice(0, MAX_CONTACT_CHARS).join('');
+            const contact = contactName === '' ? '' : `\n\nWrong or unclear? Tell ${contactName}.`;
             const listed = [...findings, ...notes];
             if (listed.length > 0) {
               const status = findings.length > 0 ? 'findings' : 'note';
-              return { status, body: `${title}\n\n${listed.join('\n')}\n\n${advisory}`, summary };
+              return { status, body: `${title}\n\n${listed.join('\n')}\n\n${advisory}${contact}`, summary, summaryNotes: summaryNotes.join('\n') };
             }
             return {
               status: 'clean',
               body:
                 `${title}\n\nResolved: no new \`CLAUDE.md\`, ${head.agentsMd ? 'the root `AGENTS.md` is in place, ' : ''}and the agent docs ` +
                 `(${bytes(head.total)}) are ${head.total <= budget ? 'within' : 'no larger than at base, though still over'} ` +
-                `this repo's ${bytes(budget)} budget.`,
+                `this repo's ${bytes(budget)} budget.${contact}`,
               summary,
+              summaryNotes: summaryNotes.join('\n'),
             };
           };
 
@@ -1157,6 +1304,7 @@ jobs:
           else
             jq -r .body "$payload" >> "$GITHUB_STEP_SUMMARY"
           fi
+          jq -r '.summaryNotes // "" | select(. != "") | "\nNot in the PR comment:\n\n" + .' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
 
           # only our own comment: anyone can paste the marker into theirs
           existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments" |
