@@ -756,6 +756,7 @@ jobs:
           // every removed file is diffed against every added one, and the step has a time limit
           const MAX_MOVE_FILES = 50;
           const MAX_MOVE_DIFFS = 1000;
+          const MAX_TYPO_CHARS = 40;
 
           const git = (args: string[]): Buffer => execFileSync('git', args, { maxBuffer: 1 << 30 });
 
@@ -1161,6 +1162,13 @@ jobs:
               const before = baseLinks.get(movedFrom.get(path) ?? path) ?? [];
               return movedFrom.has(path) && before.length > 0 ? undefined : linksTo(path).find((agents) => !before.includes(agents));
             };
+            // a typo fix, a reflow or new line endings can add bytes without adding a rule
+            const gainsText = (was: string, now: string): boolean => {
+              const words = (text: string): number => text.replace(/\s+/g, '').length;
+              const lines = (text: string): number => text.split('\n').filter((line) => line.trim() !== '').length;
+              const gained = words(now) - words(was);
+              return gained > MAX_TYPO_CHARS || (gained > 0 && lines(now) > lines(was));
+            };
             const overwritten: string[] = [];
             const shadowing: string[] = [];
             const linkedNow: string[] = [];
@@ -1172,7 +1180,9 @@ jobs:
               const before = movedFrom.get(path) ?? path;
               const was = base.claudeMds.get(before);
               const changed = was !== undefined && (was.blob !== entry.blob || was.mode !== entry.mode);
-              const extra = changed ? Buffer.byteLength(textAt(head.tree, path) ?? '') - Buffer.byteLength(textAt(base.tree, before) ?? '') : 0;
+              const textWas = textAt(base.tree, before) ?? '';
+              const textNow = textAt(head.tree, path) ?? '';
+              const extra = Buffer.byteLength(textNow) - Buffer.byteLength(textWas);
               const agentsBefore = (): string | undefined => (baseLinks.get(before) ?? []).includes(sibling(before)) ? undefined : textAt(base.tree, sibling(before));
               if (newLink(path) !== undefined) linkedNow.push(path);
               else if (linksTo(path).length > 0) remainingLinked.push(path);
@@ -1182,7 +1192,7 @@ jobs:
                 !hasContent(agentsBefore()) &&
                 deference(path, entry) === 0
               ) shadowing.push(path);
-              else if (extra > 0 && deference(path, entry) < 2) grown.push(`${code(path)} (+${bytes(extra)})`);
+              else if (changed && extra > 0 && gainsText(textWas, textNow) && deference(path, entry) < 2) grown.push(`${code(path)} (+${bytes(extra)})`);
               else remaining.push(path);
             }
             if (overwritten.length > 0) {

@@ -601,6 +601,23 @@ for base in with_packages with_import_package; do
   [[ "$STATUS" == findings && "$BODY" == *"This PR adds text to <code>pkg/CLAUDE.md</code> (+6,000 B)"* && "$BODY" != *"still has"* ]] ||
     fail "rules added to an old CLAUDE.md are this PR's change ($base): $STATUS $BODY"
 done
+with_typo() { with_packages; printf 'Set the enviroment first.\nThen run the tests and read the log.\n' > pkg/CLAUDE.md; }
+fix_typo() { printf 'Set the environment first.\nThen run the tests and read the log.\n' > pkg/CLAUDE.md; }
+add_final_newline() { printf '\n' >> pkg/CLAUDE.md; }
+to_crlf() { printf 'Set the enviroment first.\r\nThen run the tests and read the log.\r\n' > pkg/CLAUDE.md; }
+reflow() { printf 'Set the enviroment first.\nThen run the tests\n\nand read the log.\n' > pkg/CLAUDE.md; }
+for edit in fix_typo add_final_newline to_crlf reflow; do
+  scenario "claude-$edit" with_typo "$edit"
+  [[ "$STATUS" == note && "$BODY" == *"still has <code>pkg/CLAUDE.md</code>"* && "$BODY" != *"adds text"* ]] ||
+    fail "an edit that adds no rule is only noted ($edit): $STATUS $BODY"
+done
+add_short_rule() { echo 'Use bun.' >> pkg/CLAUDE.md; }
+extend_line() { printf 'Set the enviroment first, never push to main and always ask before you deploy.\nThen run the tests and read the log.\n' > pkg/CLAUDE.md; }
+for edit in add_short_rule extend_line; do
+  scenario "claude-$edit" with_typo "$edit"
+  [[ "$STATUS" == findings && "$BODY" == *"This PR adds text to <code>pkg/CLAUDE.md</code>"* ]] ||
+    fail "a rule added on a new or an existing line is this PR's change ($edit): $STATUS $BODY"
+done
 to_pointer() { echo @AGENTS.md > pkg/CLAUDE.md; }
 scenario claude-becomes-pointer with_packages to_pointer
 [[ "$STATUS" == note && "$BODY" == *"still has <code>pkg/CLAUDE.md</code>"* ]] || fail "a CLAUDE.md that becomes a pointer gains no rules: $STATUS $BODY"
