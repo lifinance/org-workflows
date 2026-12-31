@@ -62,7 +62,7 @@ big_8405() { big 8405; }
 scenario grows-over big_8135 big_8405
 [[ "$STATUS" == findings ]] || fail "growing over budget: $STATUS"
 [[ "$BODY" == *"grow from 8,135 B to 8,405 B: 213 B over this repo's 8,192 B budget"* ]] || fail "bytes over: $BODY"
-[[ "$BODY" == *"<code>AGENTS.md</code> › Deploy: 8,"* ]] || fail "largest section: $BODY"
+[[ "$BODY" == *"<code>AGENTS.md</code> › <code>Deploy</code>: 8,"* ]] || fail "largest section: $BODY"
 [[ "$BODY" == *"(https://example.com/guide)"* ]] || fail "guide link: $BODY"
 
 big_with_ops() { big 7000; mkdir docs; repeat 1500 > docs/ops.md; }
@@ -255,14 +255,14 @@ scenario long-heading big_8135 long_heading
 
 url_heading() { big 8300; printf '## See https://evil.example and www.evil.example\n' >> AGENTS.md; }
 scenario url-heading big_8135 url_heading
-[[ "$STATUS" == findings && "$BODY" == *$'See https:\u200b//evil.example and www\u200b.evil.example:'* ]] ||
+[[ "$STATUS" == findings && "$BODY" == *$'See https:\u200b//evil.example and www\u200b.evil.example</code>:'* ]] ||
   fail "a URL in a heading must not autolink: $BODY"
 
 
 with_long_claude() { big 1000; mkdir a; printf 'Line %s of the rules.\n' 1 2 3 4 5 6 7 8 > a/CLAUDE.md; }
 move_and_edit() { git mv a b; echo 'Line 9 of the rules.' >> b/CLAUDE.md; }
 scenario claude-renamed-edited with_long_claude move_and_edit
-[[ "$STATUS" == note && "$BODY" == *"still has <code>b/CLAUDE.md</code>"* ]] ||
+[[ "$STATUS" == findings && "$BODY" == *"adds text to <code>b/CLAUDE.md</code> (+21 B)"* && "$BODY" != *"PR adds <code>"* ]] ||
   fail "a CLAUDE.md moved and edited is an existing file: $STATUS $BODY"
 
 with_long_stub_package() {
@@ -273,7 +273,7 @@ with_long_stub_package() {
 }
 move_package_edit_claude() { git mv pkgs/a pkgs/b; echo 'Package rule 9.' >> pkgs/b/CLAUDE.md; }
 scenario claude-package-renamed-claude-edited with_long_stub_package move_package_edit_claude
-[[ "$STATUS" == note && "$BODY" == *"still has <code>pkgs/b/CLAUDE.md</code>"* ]] ||
+[[ "$STATUS" == findings && "$BODY" == *"adds text to <code>pkgs/b/CLAUDE.md</code>"* && "$BODY" != *"PR adds <code>"* ]] ||
   fail "a package moved with an edited CLAUDE.md keeps it: $STATUS $BODY"
 
 move_edit_and_add_similar() {
@@ -285,7 +285,7 @@ move_edit_and_add_similar() {
 move_edit_and_copy() { git mv pkgs/a pkgs/b; echo 'Package rule 9.' >> pkgs/b/CLAUDE.md; mkdir x; git show HEAD:pkgs/a/CLAUDE.md > x/CLAUDE.md; }
 for change in move_edit_and_add_similar move_edit_and_copy; do
   scenario "claude-move-competes-$change" with_long_stub_package "$change"
-  [[ "$STATUS" == findings && "$BODY" == *"adds <code>x/CLAUDE.md</code>. Agent"* && "$BODY" == *"still has <code>pkgs/b/CLAUDE.md</code>"* ]] ||
+  [[ "$STATUS" == findings && "$BODY" == *"adds <code>x/CLAUDE.md</code>. Agent"* && "$BODY" == *"adds text to <code>pkgs/b/CLAUDE.md</code>"* ]] ||
     fail "a package moved with its AGENTS.md keeps its CLAUDE.md against a closer new copy ($change): $STATUS $BODY"
 done
 
@@ -303,7 +303,7 @@ move_and_edit_both() {
   echo 'Rule for a.' >> pkgs/d/CLAUDE.md
 }
 scenario claude-two-packages-moved-edited with_two_long_stub_packages move_and_edit_both
-[[ "$STATUS" != findings ]] || fail "two packages moved with edited CLAUDE.md files keep them: $STATUS $BODY"
+[[ "$BODY" == *"adds text to <code>pkgs/b/CLAUDE.md</code>"* && "$BODY" != *"PR adds <code>"* ]] || fail "two packages moved with edited CLAUDE.md files keep them: $STATUS $BODY"
 
 with_long_readme() { big 1000; mkdir a; printf 'Line %s of the readme.\n' 1 2 3 4 5 6 7 8 > a/README.md; }
 readme_to_claude() { git mv a/README.md a/CLAUDE.md; echo 'Line 9 of the readme.' >> a/CLAUDE.md; }
@@ -337,7 +337,7 @@ done
 
 edit_claude() { echo y >> CLAUDE.md; }
 scenario claude-kept with_claude edit_claude
-[[ "$STATUS" != findings ]] || fail "an existing CLAUDE.md is not new: $STATUS"
+[[ "$BODY" == *"adds text to <code>CLAUDE.md</code> (+2 B)"* && "$BODY" != *"PR adds <code>"* ]] || fail "an existing CLAUDE.md is not new: $STATUS $BODY"
 
 remove_agents() { rm AGENTS.md; }
 scenario agents-deleted big_1000 remove_agents
@@ -346,12 +346,26 @@ scenario agents-deleted big_1000 remove_agents
 readme() { echo readme > README.md; }
 grow_readme() { echo more >> README.md; }
 scenario no-docs readme grow_readme
-[[ "$STATUS" == findings && "$BODY" == *"no readable root \`AGENTS.md\`"* ]] || fail "a repo without a root AGENTS.md: $STATUS $BODY"
-[[ "$BODY" != *"deletes the root"* ]] || fail "missing is not deleted: $BODY"
+[[ "$STATUS" == clean && "$BODY" != *"root \`AGENTS.md\`"* && "$SUMMARY_NOTES" == *"no readable root \`AGENTS.md\`"* ]] ||
+  fail "a code-only PR in a repo without a root AGENTS.md gets no comment: $STATUS $BODY $SUMMARY_NOTES"
+[[ "$SUMMARY_NOTES" != *"deletes the root"* ]] || fail "missing is not deleted: $SUMMARY_NOTES"
+add_nested_agents() { mkdir sub; echo x > sub/AGENTS.md; }
+scenario no-docs-touched readme add_nested_agents
+[[ "$STATUS" == findings && "$BODY" == *"no readable root \`AGENTS.md\`"* && -z "$SUMMARY_NOTES" ]] ||
+  fail "a PR that touches agent docs in a repo without a root AGENTS.md gets the comment: $STATUS $BODY $SUMMARY_NOTES"
 
 break_link() { ln -s nowhere AGENTS.md; }
 scenario broken-link readme break_link
-[[ "$STATUS" == findings && "$BODY" == *"no readable root \`AGENTS.md\`"* ]] || fail "a broken AGENTS.md link counts as missing: $STATUS $BODY"
+[[ "$STATUS" == findings && "$BODY" == *"no readable root \`AGENTS.md\`"* ]] || fail "a PR that adds a broken AGENTS.md link gets the comment: $STATUS $BODY"
+with_broken_link() { readme; break_link; }
+scenario broken-link-already with_broken_link grow_readme
+[[ "$STATUS" == clean && "$SUMMARY_NOTES" == *"it is a link to <code>nowhere</code>"* ]] ||
+  fail "an AGENTS.md link that was broken before is not this PR's change: $STATUS $BODY $SUMMARY_NOTES"
+with_agents_link() { readme; mkdir docs; echo x > docs/main.md; ln -s docs/main.md AGENTS.md; }
+delete_link_target() { git rm -q docs/main.md; }
+scenario broken-link-by-target with_agents_link delete_link_target
+[[ "$STATUS" == findings && "$BODY" == *"This PR leaves the root \`AGENTS.md\` unreadable"* ]] ||
+  fail "a PR that deletes the file behind the root AGENTS.md gets the comment: $STATUS $BODY"
 
 edit_readme() { echo more >> README.md; }
 with_legacy_claude() { big 1000; echo x > CLAUDE.md; }
@@ -370,7 +384,8 @@ add_sub_agents() { mkdir sub; echo x > sub/AGENTS.md; }
 with_legacy_and_second() { with_legacy_claude; mkdir sub; echo x > sub/CLAUDE.md; }
 delete_second() { git rm -q sub/CLAUDE.md; }
 rename_second() { git mv sub other; }
-for change in edit_claude edit_agents add_sub_agents delete_second rename_second; do
+reword_second() { echo y > sub/CLAUDE.md; }
+for change in reword_second edit_agents add_sub_agents delete_second rename_second; do
   scenario "claude-remains-$change" with_legacy_and_second "$change" 2> /dev/null || fail "$change did not run"
   [[ "$BODY" == *"still has <code>CLAUDE.md</code>"* && -z "$SUMMARY_NOTES" ]] ||
     fail "a PR that touches an agent doc gets the CLAUDE.md note ($change): $STATUS $BODY"
@@ -394,7 +409,7 @@ scenario claude-pointer-kept with_link link_to_stub
 
 only_claude() { printf '# Claude rules\n\nRun yarn.\n' > CLAUDE.md; }
 scenario agents-added-beside-claude only_claude big_1000
-[[ "$STATUS" == findings && "$BODY" == *"adds an \`AGENTS.md\` beside <code>CLAUDE.md</code>"* && "$BODY" != *"still has"* ]] ||
+[[ "$STATUS" == findings && "$BODY" == *"puts an \`AGENTS.md\` file beside <code>CLAUDE.md</code>"* && "$BODY" != *"still has"* ]] ||
   fail "an AGENTS.md added beside an old CLAUDE.md is a finding: $STATUS $BODY"
 
 only_stub() { echo @AGENTS.md > CLAUDE.md; }
@@ -410,8 +425,8 @@ for blank in empty blank bom; do
     fail "an AGENTS.md with only white space counts as missing ($blank): $STATUS $BODY"
 done
 scenario agents-empty-already empty_agents edit_readme
-[[ "$STATUS" == findings && "$BODY" == *"no readable root \`AGENTS.md\`: the file is empty"* ]] ||
-  fail "an AGENTS.md that was empty before is not this PR's change: $STATUS $BODY"
+[[ "$STATUS" == clean && "$SUMMARY_NOTES" == *"no readable root \`AGENTS.md\`: the file is empty"* ]] ||
+  fail "an AGENTS.md that was empty before is not this PR's change: $STATUS $BODY $SUMMARY_NOTES"
 [[ "$(heredoc GUARD_TS)" != *"even if short"* && "$(heredoc GUARD_TS)" != *"even a short one"* ]] || fail "no wording invites an empty file"
 
 template() { printf '%s\n# service-name\n' '<!-- ai-readiness:template: adapt this file to the repo, then delete this line. -->' > AGENTS.md; }
@@ -442,12 +457,13 @@ long_base() {
   local i dir
   big 1000
   for i in {1..25}; do
-    for kind in keep stub shadow newlink; do
+    for kind in keep stub shadow newlink grown emptied oldlink; do
       dir="$(long_dir "$kind" "$i")"
       mkdir -p "$dir"
       [[ "$kind" == shadow ]] || echo "$i" > "$dir/AGENTS.md"
       echo "rules $i" > "$dir/CLAUDE.md"
       [[ "$kind" != stub ]] || echo @AGENTS.md > "$dir/CLAUDE.md"
+      [[ "$kind" != oldlink ]] || ln -sf CLAUDE.md "$dir/AGENTS.md"
     done
   done
 }
@@ -457,6 +473,8 @@ long_change() {
     echo "own rules $i" > "$(long_dir stub "$i")/CLAUDE.md"
     echo "$i" > "$(long_dir shadow "$i")/AGENTS.md"
     ln -sf CLAUDE.md "$(long_dir newlink "$i")/AGENTS.md"
+    echo more >> "$(long_dir grown "$i")/CLAUDE.md"
+    : > "$(long_dir emptied "$i")/AGENTS.md"
     for kind in added addedlink addedreversed; do
       dir="$(long_dir "$kind" "$i")"
       mkdir -p "$dir"
@@ -472,7 +490,7 @@ long_change() {
   for i in 1 2 3; do printf '\n## %s\n' "${section// /[}"; repeat 3000; done >> AGENTS.md
 }
 FEEDBACK_CONTACT="$(repeat 5000)" scenario comment-limit long_base long_change
-for part in "This PR adds <code>added/" "a link to the" "(<code>added" "This PR turns" "adds an \`AGENTS.md\` beside" "moves the agent instructions" "still has" "Counted:"; do
+for part in "This PR adds <code>added/" "a link to the" "(<code>added" "This PR turns" "puts an \`AGENTS.md\` file beside" "This PR makes" "adds text to" "empty or unreadable" "still has <code>emptied" "still has <code>oldlink" "Counted:"; do
   [[ "$BODY" == *"$part"* ]] || fail "the longest comment has every part ($part): ${BODY:0:3000}"
 done
 (($(LC_ALL=C wc -c <<< "$BODY") < 65000)) || fail "the longest comment fits GitHub's limit: $(LC_ALL=C wc -c <<< "$BODY")"
@@ -484,14 +502,45 @@ scenario agents-link-to-claude big_1000 reverse_link
 reverse_docs() { mkdir docs; git mv AGENTS.md docs/CLAUDE.md; ln -s docs/CLAUDE.md AGENTS.md; }
 scenario agents-link-to-docs-claude big_1000 reverse_docs
 [[ "$BODY" == *"<code>docs/CLAUDE.md</code> (<code>AGENTS.md</code> is a link to it)"* ]] || fail "a root AGENTS.md linked to a nested CLAUDE.md: $STATUS $BODY"
+reverse_link_only() { ln -s CLAUDE.md AGENTS.md; }
 reverse_existing() { rm AGENTS.md; ln -s CLAUDE.md AGENTS.md; }
 scenario agents-becomes-link-to-claude with_legacy_claude reverse_existing
-[[ "$STATUS" == findings && "$BODY" == *"moves the agent instructions into <code>CLAUDE.md</code>"* && "$BODY" == *"replace the link with the content"* ]] ||
+[[ "$STATUS" == findings && "$BODY" == *"This PR makes <code>AGENTS.md</code> a link to <code>CLAUDE.md</code>. "* && "$BODY" == *"replace the link with the content"* ]] ||
   fail "an AGENTS.md that becomes a link to an old CLAUDE.md is a finding: $STATUS $BODY"
 with_reversed() { echo rules > CLAUDE.md; ln -s CLAUDE.md AGENTS.md; }
 scenario agents-link-to-claude-already with_reversed edit_claude
 [[ "$STATUS" == note && "$BODY" == *"replace the link with the content"* && "$BODY" != *"delete the file"* ]] ||
   fail "the note for an old reversed link does not break AGENTS.md: $STATUS $BODY"
+scenario agents-link-added-to-old-claude only_claude reverse_link_only
+[[ "$STATUS" == findings && "$BODY" == *"This PR makes <code>AGENTS.md</code> a link to <code>CLAUDE.md</code>. "* && "$BODY" != *"moves the"* ]] ||
+  fail "a new AGENTS.md link to an old CLAUDE.md is named as such: $STATUS $BODY"
+own_agents() { rm AGENTS.md; big 1000; }
+scenario agents-link-replaced with_reversed own_agents
+[[ "$STATUS" == findings && "$BODY" == *"puts an \`AGENTS.md\` file beside <code>CLAUDE.md</code>"* && "$BODY" != *"still has"* ]] ||
+  fail "an AGENTS.md that stops being a link to CLAUDE.md is now shadowed by it: $STATUS $BODY"
+stub_and_own_agents() { own_agents; echo @AGENTS.md > CLAUDE.md; }
+scenario agents-link-replaced-stub with_reversed stub_and_own_agents
+[[ "$STATUS" == note ]] || fail "a CLAUDE.md that became a pointer shadows nothing: $STATUS $BODY"
+
+with_link_from_a() { big 1000; mkdir a b; echo rules > b/CLAUDE.md; ln -s ../b/CLAUDE.md a/AGENTS.md; }
+edit_b() { echo y >> b/CLAUDE.md; }
+scenario agents-link-from-other-folder with_link_from_a edit_b
+[[ "$STATUS" == note && "$BODY" == *"<code>b/CLAUDE.md</code> (<code>a/AGENTS.md</code> is a link to it)"* && "$BODY" == *"in a different folder from the link"* ]] ||
+  fail "an AGENTS.md link from another folder is named: $STATUS $BODY"
+link_from_c() { mkdir c; ln -s ../b/CLAUDE.md c/AGENTS.md; }
+scenario agents-link-from-third-folder with_link_from_a link_from_c
+[[ "$STATUS" == findings && "$BODY" == *"This PR makes <code>c/AGENTS.md</code> a link to <code>b/CLAUDE.md</code>"* ]] ||
+  fail "a second link to the same CLAUDE.md is this PR's: $STATUS $BODY"
+with_link_via_folder() { mkdir v1; echo rules > v1/CLAUDE.md; ln -s v1 current; ln -s current/CLAUDE.md AGENTS.md; }
+edit_v1() { echo y >> v1/CLAUDE.md; }
+scenario agents-link-via-folder with_link_via_folder edit_v1
+[[ "$STATUS" == note && "$BODY" == *"<code>v1/CLAUDE.md</code> (<code>AGENTS.md</code> is a link to it)"* ]] ||
+  fail "an AGENTS.md link through a linked folder is named: $STATUS $BODY"
+move_linked_a() { git mv a b; }
+with_reversed_in_a() { big 1000; mkdir a; echo rules > a/CLAUDE.md; ln -s CLAUDE.md a/AGENTS.md; }
+scenario agents-link-moved with_reversed_in_a move_linked_a
+[[ "$STATUS" == note && "$BODY" == *"still has <code>b/CLAUDE.md</code> (<code>b/AGENTS.md</code> is a link to it)"* ]] ||
+  fail "a link that moved with its CLAUDE.md is not new: $STATUS $BODY"
 
 lower_agents() { git mv AGENTS.md agents.md; }
 scenario agents-lower big_1000 lower_agents
@@ -506,12 +555,32 @@ scenario agents-broken-link-cause big_1000 break_agents
 packages() { local i; big 1000; for ((i = 1; i <= $1; i++)); do mkdir -p "old/p$i"; { printf 'Rule %s.\n' 1 2 3 4 5 6 7 8; echo "Package $i."; } > "old/p$i/CLAUDE.md"; done; }
 packages_50() { packages 50; }
 packages_51() { packages 51; }
-move_packages() { local file; git mv old new; for file in new/*/CLAUDE.md; do echo edited >> "$file"; done; }
+move_packages() { local file; git mv old new; for file in new/*/CLAUDE.md; do sed 's/Rule 8/Edit 8/' "$file" > tmp; mv tmp "$file"; done; }
 scenario claude-move-51 packages_51 move_packages
 [[ "$STATUS" == findings && "$BODY" == *"More than 50 \`CLAUDE.md\` files"*"moves were not matched"* && "$BODY" == *"This PR adds"*" and 31 more"* ]] ||
   fail "above 50 files moves are not matched, and the comment says so: $STATUS $BODY"
 scenario claude-move-50 packages_50 move_packages
 [[ "$STATUS" == note && "$BODY" != *"not matched"* ]] || fail "50 moved files are still matched: $STATUS $BODY"
+# diffs <name>: how many git diff calls the check makes
+diffs() {
+  mkdir -p "$TMP/count"
+  # shellcheck disable=SC2016 # the stand-in expands them
+  printf '#!/usr/bin/env bash\n[[ "$1" != diff ]] || echo x >> "%s"\nexec "%s" "$@"\n' "$TMP/count/log" "$(command -v git)" > "$TMP/count/git"
+  chmod +x "$TMP/count/git"
+  : > "$TMP/count/log"
+  PATH="$TMP/count:$PATH" run_check "$TMP/$1" "$(git -C "$TMP/$1" rev-parse HEAD)"
+  wc -l < "$TMP/count/log"
+}
+documented() { local i; packages 40; for i in {1..40}; do { printf 'Shared %s.\n' 1 2 3 4 5 6 7 8; echo "Package $i."; } > "old/p$i/AGENTS.md"; done; }
+move_documented() { local file; move_packages; for file in new/*/AGENTS.md; do echo edited >> "$file"; done; }
+scenario claude-move-documented documented move_documented
+[[ "$STATUS" == note && "$BODY" != *"not matched"* ]] || fail "40 edited packages are matched: $STATUS $BODY"
+(($(diffs claude-move-documented) <= 100)) || fail "a package that keeps its folder name is matched first"
+move_renamed() { local i; move_documented; for i in {1..40}; do mv "new/p$i" "new/q$((41 - i))"; done; }
+scenario claude-move-too-many-diffs documented move_renamed
+[[ "$STATUS" == findings && "$BODY" == *"Too many \`CLAUDE.md\` files were moved and edited at once, so moves were not matched"* && "$BODY" == *" and 20 more"* ]] ||
+  fail "the number of diffs is capped, and the comment says so: $STATUS $BODY"
+(($(diffs claude-move-too-many-diffs) <= 1001)) || fail "at most 1,000 pairs are diffed"
 
 FEEDBACK_CONTACT='#ai-help' scenario contact big_1000 add_claudes
 [[ "$BODY" == *$'\n\nWrong or unclear? Tell #ai-help.' ]] || fail "the comment ends with the contact: $BODY"
@@ -519,10 +588,48 @@ FEEDBACK_CONTACT='#ai-help' scenario contact-clean big_1000 edit_readme
 [[ "$STATUS" == clean && "$BODY" == *$'\n\nWrong or unclear? Tell #ai-help.' ]] || fail "a resolved comment ends with the contact: $BODY"
 scenario contact-empty big_1000 add_claudes
 [[ "$BODY" != *"Wrong or unclear"* ]] || fail "no contact, no line: $BODY"
-[[ "$(yq '.on.workflow_call.inputs.feedback-contact | .type + ":" + .default' "$WORKFLOW")" == "string:" ]] || fail "feedback-contact is an optional string, empty by default"
-# shellcheck disable=SC2016 # a literal workflow expression
-[[ "$(yq '.jobs.agent-docs.steps[] | select(.id == "count") | .env.FEEDBACK_CONTACT' "$WORKFLOW")" == '${{ inputs.feedback-contact }}' ]] ||
-  fail "the count step reads feedback-contact"
+[[ "$(yq '.env.FEEDBACK_CONTACT | tag + .' "$WORKFLOW")" == '!!str' ]] || fail "FEEDBACK_CONTACT is a value at the top of the workflow, empty until someone is named"
+[[ "$(yq '[.. | select(tag == "!!map" and has("FEEDBACK_CONTACT"))] | length' "$WORKFLOW")" == 1 ]] || fail "FEEDBACK_CONTACT is set in one place"
+[[ "$(yq '.on | has("workflow_call")' "$WORKFLOW")" == false ]] || fail "only the ruleset runs the guard"
+[[ "$(yq '.concurrency.group' "$WORKFLOW")" != *github.workflow* ]] || fail "the concurrency group does not depend on a workflow name"
+
+with_packages() { big 1000; mkdir pkg; echo x > pkg/AGENTS.md; echo rules > pkg/CLAUDE.md; }
+with_import_package() { with_packages; printf '@AGENTS.md\n\nRun yarn.\n' > pkg/CLAUDE.md; }
+add_rules() { repeat 6000 >> pkg/CLAUDE.md; }
+for base in with_packages with_import_package; do
+  scenario "claude-grows-$base" "$base" add_rules
+  [[ "$STATUS" == findings && "$BODY" == *"This PR adds text to <code>pkg/CLAUDE.md</code> (+6,000 B)"* && "$BODY" != *"still has"* ]] ||
+    fail "rules added to an old CLAUDE.md are this PR's change ($base): $STATUS $BODY"
+done
+to_pointer() { echo @AGENTS.md > pkg/CLAUDE.md; }
+scenario claude-becomes-pointer with_packages to_pointer
+[[ "$STATUS" == note && "$BODY" == *"still has <code>pkg/CLAUDE.md</code>"* ]] || fail "a CLAUDE.md that becomes a pointer gains no rules: $STATUS $BODY"
+shrink_claude() { echo r > pkg/CLAUDE.md; }
+scenario claude-shrinks with_packages shrink_claude
+[[ "$STATUS" == note && "$BODY" == *"into an \`AGENTS.md\` in the same folder (create it if needed)"* ]] || fail "a shorter CLAUDE.md is only noted: $STATUS $BODY"
+
+empty_nested() { : > pkg/AGENTS.md; }
+unlink_nested() { rm pkg/AGENTS.md; ln -s nowhere pkg/AGENTS.md; }
+only_nested() { big 1000; mkdir pkg; echo x > pkg/AGENTS.md; }
+for change in empty_nested unlink_nested; do
+  scenario "nested-$change" only_nested "$change"
+  [[ "$STATUS" == findings && "$BODY" == *"leaves <code>pkg/AGENTS.md</code> empty or unreadable"* ]] || fail "a nested AGENTS.md without content is a finding ($change): $STATUS $BODY"
+done
+delete_nested() { git rm -q pkg/AGENTS.md; }
+scenario nested-deleted only_nested delete_nested
+[[ "$STATUS" == clean ]] || fail "a deleted nested AGENTS.md is fine: $STATUS $BODY"
+only_nested_empty() { only_nested; empty_nested; }
+scenario nested-empty-already only_nested_empty edit_readme
+[[ "$STATUS" == clean ]] || fail "a nested AGENTS.md that was empty before is not this PR's change: $STATUS $BODY"
+
+mention_heading() { { echo; echo '## Ask @octocat or @lifinance/ai-devs, see #1'; repeat 900; } >> AGENTS.md; }
+scenario heading-mention big_8135 mention_heading
+[[ "$BODY" == *"› <code>Ask &#64;octocat or &#64;lifinance/ai-devs, see &#35;1</code>: "* ]] ||
+  fail "a heading is code, where GitHub links no user, team or issue: $STATUS $BODY"
+
+reversed_name() { mkdir $'x\xe2\x80\xaegnp\xe2\x81\xa6' && echo x > $'x\xe2\x80\xaegnp\xe2\x81\xa6/CLAUDE.md'; }
+scenario bidi-path big_1000 reversed_name
+[[ "$BODY" == *"<code>x gnp /CLAUDE.md</code>"* ]] || fail "text direction characters do not reach the comment: $STATUS $BODY"
 
 # an unknown commit is an error, never a clean result
 if (cd "$TMP/no-docs" && HEAD_SHA=0000000000000000000000000000000000000000 \
