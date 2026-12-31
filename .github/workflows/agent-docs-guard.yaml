@@ -1,0 +1,1406 @@
+name: Agent docs guard
+
+# Attached to every repository by an org ruleset ("require workflows to pass"), so it runs in the
+# context of the PR's repository. It only comments: every step that could fail is continue-on-error
+# and the job succeeds, so the ruleset can never block a merge through it. Only a runner failure before
+# the first step ("Set up job") can still turn it red. A fork PR gets a read-only token, so it sees the
+# result in the step summary and log only, not as a comment. Dependabot PRs get a read-only token too.
+#
+# The guard is one self-contained file because a ruleset workflow runs in the PR's repository, where
+# the scripts of the repository that defines it are not checked out.
+
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened, edited ]
+  merge_group:
+    types: [ checks_requested ]
+
+permissions: { }
+
+env:
+  # whom to tell when the comment is wrong or unclear, for example a channel or a team; empty leaves the line out
+  FEEDBACK_CONTACT: ""
+
+# a newer run on the same PR supersedes an older one, so an older count never overwrites a newer comment;
+# a title or body edit runs nothing, so it gets its own group and never cancels a real run
+concurrency:
+  group: >-
+    agent-docs-guard-${{ github.event.pull_request.number || github.run_id }}${{
+    github.event.action == 'edited' && github.event.changes.base == null && format('-edit-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  agent-docs:
+    # edited fires on title and body edits too; only a new base branch changes the count
+    if: github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    # well above the step timeouts below: a job timeout would fail the check, a step timeout cannot
+    timeout-minutes: 30
+    env:
+      MARKER: "<!-- agent-docs-guard -->"
+    steps:
+      # The merge commit against the current base tip and its first parent: a change that landed on the base after
+      # the branch was cut is in both, so it never reads as this PR's. blob:none keeps big repositories cheap.
+      - name: Fetch the PR merge commit and its base
+        id: fetch
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: /AGENTS.md
+          sparse-checkout-cone-mode: false
+          path: repo
+
+      - name: Set up Node
+        id: node
+        if: steps.fetch.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Count agent docs at base and head
+        id: count
+        if: steps.node.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 8
+        working-directory: repo
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+          # the docs.budget max_kb overrides of ai-readiness repos.yaml, in bytes
+          BUDGET_OVERRIDES: '{ "lifinance/lifi-infrastructure": 16384 }'
+          GUIDE_URL: https://github.com/lifinance/ai-readiness/blob/main/standard/STANDARD.md
+        run: |
+          set -euo pipefail
+          guard="$RUNNER_TEMP/agent-docs-guard"
+          mkdir -p "$guard"
+          cat > "$guard/package.json" <<'PACKAGE_JSON'
+          {
+            "name": "agent-docs-guard",
+            "private": true,
+            "type": "module",
+            "dependencies": {
+              "mdast-util-from-markdown": "2.1.0"
+            }
+          }
+          PACKAGE_JSON
+          cat > "$guard/package-lock.json" <<'PACKAGE_LOCK'
+          {
+            "name": "agent-docs-guard",
+            "lockfileVersion": 3,
+            "requires": true,
+            "packages": {
+              "": {
+                "name": "agent-docs-guard",
+                "dependencies": {
+                  "mdast-util-from-markdown": "2.1.0"
+                }
+              },
+              "node_modules/@types/debug": {
+                "version": "4.1.13",
+                "resolved": "https://registry.npmjs.org/@types/debug/-/debug-4.1.13.tgz",
+                "integrity": "sha512-KSVgmQmzMwPlmtljOomayoR89W4FynCAi3E8PPs7vmDVPe84hT+vGPKkJfThkmXs0x0jAaa9U8uW8bbfyS2fWw==",
+                "license": "MIT",
+                "dependencies": {
+                  "@types/ms": "*"
+                }
+              },
+              "node_modules/@types/mdast": {
+                "version": "4.0.4",
+                "resolved": "https://registry.npmjs.org/@types/mdast/-/mdast-4.0.4.tgz",
+                "integrity": "sha512-kGaNbPh1k7AFzgpud/gMdvIm5xuECykRR+JnWKQno9TAXVa6WIVCGTPvYGekIDL4uwCZQSYbUxNBSb1aUo79oA==",
+                "license": "MIT",
+                "dependencies": {
+                  "@types/unist": "*"
+                }
+              },
+              "node_modules/@types/ms": {
+                "version": "2.1.0",
+                "resolved": "https://registry.npmjs.org/@types/ms/-/ms-2.1.0.tgz",
+                "integrity": "sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA==",
+                "license": "MIT"
+              },
+              "node_modules/@types/unist": {
+                "version": "3.0.3",
+                "resolved": "https://registry.npmjs.org/@types/unist/-/unist-3.0.3.tgz",
+                "integrity": "sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==",
+                "license": "MIT"
+              },
+              "node_modules/character-entities": {
+                "version": "2.0.2",
+                "resolved": "https://registry.npmjs.org/character-entities/-/character-entities-2.0.2.tgz",
+                "integrity": "sha512-shx7oQ0Awen/BRIdkjkvz54PnEEI/EjwXDSIZp86/KKdbafHh1Df/RYGBhn4hbe2+uKC9FnT5UCEdyPz3ai9hQ==",
+                "license": "MIT",
+                "funding": {
+                  "type": "github",
+                  "url": "https://github.com/sponsors/wooorm"
+                }
+              },
+              "node_modules/debug": {
+                "version": "4.4.3",
+                "resolved": "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz",
+                "integrity": "sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==",
+                "license": "MIT",
+                "dependencies": {
+                  "ms": "^2.1.3"
+                },
+                "engines": {
+                  "node": ">=6.0"
+                },
+                "peerDependenciesMeta": {
+                  "supports-color": {
+                    "optional": true
+                  }
+                }
+              },
+              "node_modules/decode-named-character-reference": {
+                "version": "1.3.0",
+                "resolved": "https://registry.npmjs.org/decode-named-character-reference/-/decode-named-character-reference-1.3.0.tgz",
+                "integrity": "sha512-GtpQYB283KrPp6nRw50q3U9/VfOutZOe103qlN7BPP6Ad27xYnOIWv4lPzo8HCAL+mMZofJ9KEy30fq6MfaK6Q==",
+                "license": "MIT",
+                "dependencies": {
+                  "character-entities": "^2.0.0"
+                },
+                "funding": {
+                  "type": "github",
+                  "url": "https://github.com/sponsors/wooorm"
+                }
+              },
+              "node_modules/dequal": {
+                "version": "2.0.3",
+                "resolved": "https://registry.npmjs.org/dequal/-/dequal-2.0.3.tgz",
+                "integrity": "sha512-0je+qPKHEMohvfRTCEo3CrPG6cAzAYgmzKyxRiYSSDkS6eGJdyVJm7WaYA5ECaAD9wLB2T4EEeymA5aFVcYXCA==",
+                "license": "MIT",
+                "engines": {
+                  "node": ">=6"
+                }
+              },
+              "node_modules/devlop": {
+                "version": "1.1.0",
+                "resolved": "https://registry.npmjs.org/devlop/-/devlop-1.1.0.tgz",
+                "integrity": "sha512-RWmIqhcFf1lRYBvNmr7qTNuyCt/7/ns2jbpp1+PalgE/rDQcBT0fioSMUpJ93irlUhC5hrg4cYqe6U+0ImW0rA==",
+                "license": "MIT",
+                "dependencies": {
+                  "dequal": "^2.0.0"
+                },
+                "funding": {
+                  "type": "github",
+                  "url": "https://github.com/sponsors/wooorm"
+                }
+              },
+              "node_modules/mdast-util-from-markdown": {
+                "version": "2.1.0",
+                "resolved": "https://registry.npmjs.org/mdast-util-from-markdown/-/mdast-util-from-markdown-2.1.0.tgz",
+                "integrity": "sha512-KRLgmPaP2H1ul2bpoJkOS+9pAcDAAj9Nu1mqLnh8NLeJG5tlvj42TH80PIGBpROWlRXLk0lDrWNuZCFy/tsB4A==",
+                "license": "MIT",
+                "dependencies": {
+                  "@types/mdast": "^4.0.0",
+                  "@types/unist": "^3.0.0",
+                  "decode-named-character-reference": "^1.0.0",
+                  "devlop": "^1.0.0",
+                  "mdast-util-to-string": "^4.0.0",
+                  "micromark": "^4.0.0",
+                  "micromark-util-decode-numeric-character-reference": "^2.0.0",
+                  "micromark-util-decode-string": "^2.0.0",
+                  "micromark-util-normalize-identifier": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0",
+                  "unist-util-stringify-position": "^4.0.0"
+                },
+                "funding": {
+                  "type": "opencollective",
+                  "url": "https://opencollective.com/unified"
+                }
+              },
+              "node_modules/mdast-util-to-string": {
+                "version": "4.0.0",
+                "resolved": "https://registry.npmjs.org/mdast-util-to-string/-/mdast-util-to-string-4.0.0.tgz",
+                "integrity": "sha512-0H44vDimn51F0YwvxSJSm0eCDOJTRlmN0R1yBh4HLj9wiV1Dn0QoXGbvFAWj2hSItVTlCmBF1hqKlIyUBVFLPg==",
+                "license": "MIT",
+                "dependencies": {
+                  "@types/mdast": "^4.0.0"
+                },
+                "funding": {
+                  "type": "opencollective",
+                  "url": "https://opencollective.com/unified"
+                }
+              },
+              "node_modules/micromark": {
+                "version": "4.0.3",
+                "resolved": "https://registry.npmjs.org/micromark/-/micromark-4.0.3.tgz",
+                "integrity": "sha512-oGYfQzHSG5dOMovQcJ3fyTmZlWAWpi0XA0sJwJs+i6OT88o1+Jtw/8z0CmdowSLxGhhFK89rQ/oXph/wN02PNw==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "@types/debug": "^4.0.0",
+                  "debug": "^4.0.0",
+                  "decode-named-character-reference": "^1.0.0",
+                  "devlop": "^1.0.0",
+                  "micromark-core-commonmark": "^2.0.0",
+                  "micromark-factory-space": "^2.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-chunked": "^2.0.0",
+                  "micromark-util-combine-extensions": "^2.0.0",
+                  "micromark-util-decode-numeric-character-reference": "^2.0.0",
+                  "micromark-util-edit-map": "^1.0.0",
+                  "micromark-util-encode": "^2.0.0",
+                  "micromark-util-normalize-identifier": "^2.0.0",
+                  "micromark-util-resolve-all": "^2.0.0",
+                  "micromark-util-sanitize-uri": "^2.0.0",
+                  "micromark-util-subtokenize": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-core-commonmark": {
+                "version": "2.0.4",
+                "resolved": "https://registry.npmjs.org/micromark-core-commonmark/-/micromark-core-commonmark-2.0.4.tgz",
+                "integrity": "sha512-wxEeE8v8XVvOrxn1TZj74qYhAtTQsSqufHVS3uNVyT1MupXxhyaHk8/9xDNPh9BmL77QNDgWTkZ3RsYHB2ry7w==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "decode-named-character-reference": "^1.0.0",
+                  "devlop": "^1.0.0",
+                  "micromark-factory-destination": "^2.0.0",
+                  "micromark-factory-label": "^2.0.0",
+                  "micromark-factory-space": "^2.1.0",
+                  "micromark-factory-title": "^2.0.0",
+                  "micromark-factory-whitespace": "^2.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-chunked": "^2.0.0",
+                  "micromark-util-classify-character": "^2.0.0",
+                  "micromark-util-edit-map": "^1.0.0",
+                  "micromark-util-html-tag-name": "^2.0.0",
+                  "micromark-util-normalize-identifier": "^2.0.0",
+                  "micromark-util-resolve-all": "^2.0.0",
+                  "micromark-util-subtokenize": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.3"
+                }
+              },
+              "node_modules/micromark-factory-destination": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-factory-destination/-/micromark-factory-destination-2.0.1.tgz",
+                "integrity": "sha512-Xe6rDdJlkmbFRExpTOmRj9N3MaWmbAgdpSrBQvCFqhezUn4AHqJHbaEnfbVYYiexVSs//tqOdY/DxhjdCiJnIA==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-factory-label": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-factory-label/-/micromark-factory-label-2.0.1.tgz",
+                "integrity": "sha512-VFMekyQExqIW7xIChcXn4ok29YE3rnuyveW3wZQWWqF4Nv9Wk5rgJ99KzPvHjkmPXF93FXIbBp6YdW3t71/7Vg==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "devlop": "^1.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-factory-space": {
+                "version": "2.1.0",
+                "resolved": "https://registry.npmjs.org/micromark-factory-space/-/micromark-factory-space-2.1.0.tgz",
+                "integrity": "sha512-fS8hnLIjnjvdQIj39Geug8wWsR0HrYZ43KShKxNfwT7t2LOHo/LbWZEzEaSOjwtjdCsjoE6syHhonEzW0zv0+Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-factory-title": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-factory-title/-/micromark-factory-title-2.0.1.tgz",
+                "integrity": "sha512-5bZ+3CjhAd9eChYTHsjy6TGxpOFSKgKKJPJxr293jTbfry2KDoWkhBb6TcPVB4NmzaPhMs1Frm9AZH7OD4Cjzw==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-factory-space": "^2.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-factory-whitespace": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-factory-whitespace/-/micromark-factory-whitespace-2.0.1.tgz",
+                "integrity": "sha512-Ob0nuZ3PKt/n0hORHyvoD9uZhr+Za8sFoP+OnMcnWK5lngSzALgQYKMr9RJVOWLqQYuyn6ulqGWSXdwf6F80lQ==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-factory-space": "^2.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-character": {
+                "version": "2.1.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-character/-/micromark-util-character-2.1.1.tgz",
+                "integrity": "sha512-wv8tdUTJ3thSFFFJKtpYKOYiGP2+v96Hvk4Tu8KpCAsTMs6yi+nVmGh1syvSCsaxz45J6Jbw+9DD6g97+NV67Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-chunked": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-chunked/-/micromark-util-chunked-2.0.1.tgz",
+                "integrity": "sha512-QUNFEOPELfmvv+4xiNg2sRYeS/P84pTW0TCgP5zc9FpXetHY0ab7SxKyAQCNCc1eK0459uoLI1y5oO5Vc1dbhA==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-symbol": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-classify-character": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-classify-character/-/micromark-util-classify-character-2.0.1.tgz",
+                "integrity": "sha512-K0kHzM6afW/MbeWYWLjoHQv1sgg2Q9EccHEDzSkxiP/EaagNzCm7T/WMKZ3rjMbvIpvBiZgwR3dKMygtA4mG1Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-combine-extensions": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-combine-extensions/-/micromark-util-combine-extensions-2.0.1.tgz",
+                "integrity": "sha512-OnAnH8Ujmy59JcyZw8JSbK9cGpdVY44NKgSM7E9Eh7DiLS2E9RNQf0dONaGDzEG9yjEl5hcqeIsj4hfRkLH/Bg==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-chunked": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-decode-numeric-character-reference": {
+                "version": "2.0.2",
+                "resolved": "https://registry.npmjs.org/micromark-util-decode-numeric-character-reference/-/micromark-util-decode-numeric-character-reference-2.0.2.tgz",
+                "integrity": "sha512-ccUbYk6CwVdkmCQMyr64dXz42EfHGkPQlBj5p7YVGzq8I7CtjXZJrubAYezf7Rp+bjPseiROqe7G6foFd+lEuw==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-symbol": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-decode-string": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-decode-string/-/micromark-util-decode-string-2.0.1.tgz",
+                "integrity": "sha512-nDV/77Fj6eH1ynwscYTOsbK7rR//Uj0bZXBwJZRfaLEJ1iGBR6kIfNmlNqaqJf649EP0F3NWNdeJi03elllNUQ==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "decode-named-character-reference": "^1.0.0",
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-decode-numeric-character-reference": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-edit-map": {
+                "version": "1.0.0",
+                "resolved": "https://registry.npmjs.org/micromark-util-edit-map/-/micromark-util-edit-map-1.0.0.tgz",
+                "integrity": "sha512-Pa2ljlsEL6sVwFaYeyrOLSYbQt73JvGbPOYFq+9AElXiSnfI5Q4465RRZ1sHv7lDjDOnGRDDaqPXqClqWK/q1Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-encode": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-encode/-/micromark-util-encode-2.0.1.tgz",
+                "integrity": "sha512-c3cVx2y4KqUnwopcO9b/SCdo2O67LwJJ/UyqGfbigahfegL9myoEFoDYZgkT7f36T0bLrM9hZTAaAyH+PCAXjw==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT"
+              },
+              "node_modules/micromark-util-html-tag-name": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-html-tag-name/-/micromark-util-html-tag-name-2.0.1.tgz",
+                "integrity": "sha512-2cNEiYDhCWKI+Gs9T0Tiysk136SnR13hhO8yW6BGNyhOC4qYFnwF1nKfD3HFAIXA5c45RrIG1ub11GiXeYd1xA==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT"
+              },
+              "node_modules/micromark-util-normalize-identifier": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-normalize-identifier/-/micromark-util-normalize-identifier-2.0.1.tgz",
+                "integrity": "sha512-sxPqmo70LyARJs0w2UclACPUUEqltCkJ6PhKdMIDuJ3gSf/Q+/GIe3WKl0Ijb/GyH9lOpUkRAO2wp0GVkLvS9Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-symbol": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-resolve-all": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-resolve-all/-/micromark-util-resolve-all-2.0.1.tgz",
+                "integrity": "sha512-VdQyxFWFT2/FGJgwQnJYbe1jjQoNTS4RjglmSjTUlpUMa95Htx9NHeYW4rGDJzbjvCsl9eLjMQwGeElsqmzcHg==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-sanitize-uri": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-sanitize-uri/-/micromark-util-sanitize-uri-2.0.1.tgz",
+                "integrity": "sha512-9N9IomZ/YuGGZZmQec1MbgxtlgougxTodVwDzzEouPKo3qFWvymFHWcnDi2vzV1ff6kas9ucW+o3yzJK9YB1AQ==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "micromark-util-character": "^2.0.0",
+                  "micromark-util-encode": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-subtokenize": {
+                "version": "2.1.0",
+                "resolved": "https://registry.npmjs.org/micromark-util-subtokenize/-/micromark-util-subtokenize-2.1.0.tgz",
+                "integrity": "sha512-XQLu552iSctvnEcgXw6+Sx75GflAPNED1qx7eBJ+wydBb2KCbRZe+NwvIEEMM83uml1+2WSXpBAcp9IUCgCYWA==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT",
+                "dependencies": {
+                  "devlop": "^1.0.0",
+                  "micromark-util-chunked": "^2.0.0",
+                  "micromark-util-symbol": "^2.0.0",
+                  "micromark-util-types": "^2.0.0"
+                }
+              },
+              "node_modules/micromark-util-symbol": {
+                "version": "2.0.1",
+                "resolved": "https://registry.npmjs.org/micromark-util-symbol/-/micromark-util-symbol-2.0.1.tgz",
+                "integrity": "sha512-vs5t8Apaud9N28kgCrRUdEed4UJ+wWNvicHLPxCa9ENlYuAY31M0ETy5y1vA33YoNPDFTghEbnh6efaE8h4x0Q==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT"
+              },
+              "node_modules/micromark-util-types": {
+                "version": "2.0.3",
+                "resolved": "https://registry.npmjs.org/micromark-util-types/-/micromark-util-types-2.0.3.tgz",
+                "integrity": "sha512-oxB2Ik03hI0gv+VNn9tnh1t1YEe9MDPptViAEgfdf3YQHsn0pzGTgCdlSCJXcwhqm8phaEuM7zeEu3QQzVBrPg==",
+                "funding": [
+                  {
+                    "type": "GitHub Sponsors",
+                    "url": "https://github.com/sponsors/unifiedjs"
+                  },
+                  {
+                    "type": "OpenCollective",
+                    "url": "https://opencollective.com/unified"
+                  }
+                ],
+                "license": "MIT"
+              },
+              "node_modules/ms": {
+                "version": "2.1.3",
+                "resolved": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+                "integrity": "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==",
+                "license": "MIT"
+              },
+              "node_modules/unist-util-stringify-position": {
+                "version": "4.0.0",
+                "resolved": "https://registry.npmjs.org/unist-util-stringify-position/-/unist-util-stringify-position-4.0.0.tgz",
+                "integrity": "sha512-0ASV06AAoKCDkS2+xw5RXJywruurpbC4JZSm7nr7MOt1ojAzvyyaO+UxZf18j8FCF6kmzCZKcAgN/yu2gm2XgQ==",
+                "license": "MIT",
+                "dependencies": {
+                  "@types/unist": "^3.0.0"
+                },
+                "funding": {
+                  "type": "opencollective",
+                  "url": "https://opencollective.com/unified"
+                }
+              }
+            }
+          }
+          PACKAGE_LOCK
+          cat > "$guard/guard.ts" <<'GUARD_TS'
+          import { execFileSync } from 'node:child_process';
+          import { writeFileSync } from 'node:fs';
+          import { posix } from 'node:path';
+
+          type Entry = { mode: string; blob: string };
+          type Tree = Map<string, Entry>;
+          type LoadedDoc = { path: string; bytes: number; depth: number; text: string };
+          type MdNode = {
+            type: string;
+            value?: string;
+            depth?: number;
+            children?: MdNode[];
+            position?: { start: { offset?: number } };
+          };
+          type Parse = (text: string) => MdNode;
+
+          const DEFAULT_BUDGET = 8192;
+          const MAX_IMPORT_DEPTH = 5;
+          const MAX_SYMLINK_HOPS = 8;
+          const MAX_REALPATH_HOPS = 40;
+          const SYMLINK = '120000';
+          const IMPORT_TOKEN = /(?<=^|\s)@((?:[^\s\\]|\\ )+)/g;
+          // any case: Claude Code finds claude.md on a case-insensitive file system
+          const CLAUDE_MD = /(^|\/)claude\.md$/i;
+          const AGENTS_MD = /(^|\/)AGENTS\.md$/;
+          const AGENT_DOC = /(^|\/)(?:claude|agents)\.md$/i;
+          const POINTER = /^@(?:\.\/)?AGENTS\.md$/;
+          // the ai-readiness scorer's own marker rule
+          const TEMPLATE_MARKER = /^[^\S\n]*(?:#|<!--) ai-readiness:template/m;
+          const MAX_LISTED = 20;
+          // GitHub rejects a comment over 65,536 characters: eleven lists at this size leave room for the prose
+          const MAX_LIST_BYTES = 3500;
+          const MAX_PATH_CHARS = 300;
+          const MAX_CONTACT_CHARS = 300;
+          // every removed file is diffed against every added one, and the step has a time limit
+          const MAX_MOVE_FILES = 50;
+          const MAX_MOVE_DIFFS = 1000;
+          const MIN_NEW_WORDS = 2;
+
+          const git = (args: string[]): Buffer => execFileSync('git', args, { maxBuffer: 1 << 30 });
+
+          const treeAt = (sha: string): Tree => {
+            const tree: Tree = new Map();
+            for (const record of git(['ls-tree', '-r', '-z', '--full-tree', sha]).toString('utf8').split('\0')) {
+              const tab = record.indexOf('\t');
+              if (tab < 0) continue;
+              const [mode, type, blob] = record.slice(0, tab).split(' ');
+              if (type === 'blob' && mode !== undefined && blob !== undefined) tree.set(record.slice(tab + 1), { mode, blob });
+            }
+            return tree;
+          };
+
+          const blobText = (entry: Entry): string => git(['cat-file', 'blob', entry.blob]).toString('utf8');
+
+          const leavesRepo = (path: string): boolean =>
+            path === '..' || path.startsWith('../') || posix.isAbsolute(path);
+
+          const step = (from: string, target: string): string | undefined => {
+            if (posix.isAbsolute(target)) return undefined;
+            const next = posix.normalize(posix.join(posix.dirname(from), target));
+            return leavesRepo(next) ? undefined : next;
+          };
+
+          const readlink = (tree: Tree, path: string): string | undefined => {
+            const entry = tree.get(path);
+            return entry?.mode === SYMLINK ? blobText(entry) : undefined;
+          };
+
+          // never outside the repo, as the scorer's realpath check
+          const read = (tree: Tree, path: string): string | undefined => {
+            let current: string | undefined = path;
+            for (let hop = 0; hop <= MAX_REALPATH_HOPS && current !== undefined; hop += 1) {
+              const entry = tree.get(current);
+              if (entry === undefined) return undefined;
+              if (entry.mode !== SYMLINK) return blobText(entry);
+              current = step(current, blobText(entry));
+            }
+            return undefined;
+          };
+
+          const followLinks = (tree: Tree, start: string): string | undefined => {
+            let path = start;
+            for (let hop = 0; hop < MAX_SYMLINK_HOPS; hop += 1) {
+              const target = readlink(tree, path);
+              if (target === undefined) return path;
+              const next = step(path, target);
+              if (next === undefined) return undefined;
+              path = next;
+            }
+            return undefined;
+          };
+
+          // links anywhere in the path, as the file system resolves them; the scorer follows only the last component,
+          // so everything but the root AGENTS.md keeps followLinks to stay equal to its counts
+          // a directory exists when some tracked file lies below it
+          const isDirectory = (tree: Tree, dir: string): boolean => {
+            for (const path of tree.keys()) if (path.startsWith(`${dir}/`)) return true;
+            return false;
+          };
+
+          // one component at a time: a .. after a link or a missing directory must fail as it does on disk,
+          // which a lexical normalize would hide
+          const realpath = (tree: Tree, start: string, links: string[] = []): string | undefined => {
+            let rest = start.split('/');
+            const done: string[] = [];
+            let hops = 0;
+            while (rest.length > 0) {
+              const [part = '', ...tail] = rest;
+              rest = tail;
+              if (part === '' || part === '.') continue;
+              if (part === '..') {
+                if (done.length === 0 || !isDirectory(tree, done.join('/'))) return undefined;
+                done.pop();
+                continue;
+              }
+              const entry = tree.get([...done, part].join('/'));
+              if (entry?.mode !== SYMLINK) {
+                done.push(part);
+                continue;
+              }
+              hops += 1;
+              links.push([...done, part].join('/'));
+              const target = blobText(entry);
+              if (hops > MAX_SYMLINK_HOPS || posix.isAbsolute(target)) return undefined;
+              rest = [...target.split('/'), ...rest];
+            }
+            const resolved = done.join('/');
+            return tree.has(resolved) ? resolved : undefined;
+          };
+
+          const loadRoot = (tree: Tree, path: string): { path: string; text: string } | undefined => {
+            if (!tree.has(path)) return undefined;
+            const resolved = path === 'AGENTS.md' ? realpath(tree, path) : followLinks(tree, path);
+            const text = resolved === undefined ? undefined : read(tree, resolved);
+            return resolved === undefined || text === undefined ? undefined : { path: resolved, text };
+          };
+
+          const importPath = (token: string): string | undefined => {
+            const path = token.split('#')[0]?.replace(/\\ /g, ' ') ?? '';
+            if (path === '' || path === '/') return undefined;
+            if (path.startsWith('./') || path.startsWith('~/') || path.startsWith('/')) return path;
+            return /^[A-Za-z0-9._-]/.test(path) ? path : undefined;
+          };
+
+          const resolveImport = (from: string, path: string): string | undefined =>
+            path.startsWith('~/') ? undefined : step(from, path);
+
+          // imports live in text nodes only: code, inline code, HTML tags and link targets never import
+          const importsIn = (root: MdNode): string[] => {
+            const found: string[] = [];
+            const visit = (node: MdNode): void => {
+              if (node.type === 'text') {
+                for (const match of (node.value ?? '').matchAll(IMPORT_TOKEN)) {
+                  const path = importPath(match[1] ?? '');
+                  if (path !== undefined) found.push(path);
+                }
+              }
+              for (const child of node.children ?? []) visit(child);
+            };
+            visit(root);
+            return found;
+          };
+
+          const loadAgentDocs = (tree: Tree, parse: Parse): LoadedDoc[] => {
+            const files: LoadedDoc[] = [];
+            const seen = new Set<string>();
+            const queue: { path: string; text: string; depth: number }[] = [];
+            const enqueue = (path: string, text: string, depth: number): void => {
+              seen.add(path);
+              queue.push({ path, text, depth });
+            };
+            for (const name of ['AGENTS.md', 'CLAUDE.md']) {
+              const root = loadRoot(tree, name);
+              if (root !== undefined && !seen.has(root.path)) enqueue(root.path, root.text, 0);
+            }
+            for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+              const { path, text, depth } = next;
+              files.push({ path, bytes: Buffer.byteLength(text, 'utf8'), depth, text });
+              for (const imported of importsIn(parse(text))) {
+                const written = resolveImport(path, imported);
+                const target = written === undefined ? undefined : followLinks(tree, written);
+                if (target === undefined || seen.has(target) || !tree.has(target) || depth + 1 > MAX_IMPORT_DEPTH) continue;
+                const importedText = read(tree, target);
+                if (importedText !== undefined) enqueue(target, importedText, depth + 1);
+              }
+            }
+            return files;
+          };
+
+          const flatText = (node: MdNode): string => node.value ?? (node.children ?? []).map(flatText).join('');
+
+          type Section = { path: string; heading: string; bytes: number };
+
+          const sectionsOf = (doc: LoadedDoc, parse: Parse): Section[] => {
+            // heading offsets skip a byte order mark
+            const text = doc.text.replace(/^\uFEFF/, '');
+            const headings = (parse(text).children ?? []).filter(
+              (node) => node.type === 'heading' && (node.depth ?? 9) <= 2,
+            );
+            const cuts = headings.map((node) => node.position?.start.offset ?? 0);
+            const starts = cuts[0] === 0 ? cuts : [0, ...cuts];
+            return starts.map((start, index) => {
+              const node = headings.find((heading) => heading.position?.start.offset === start);
+              const slice = text.slice(start, starts[index + 1] ?? text.length);
+              const heading = node === undefined ? '' : flatText(node);
+              return { path: doc.path, heading: [...heading].length > 100 ? `${[...heading].slice(0, 99).join('')}…` : heading, bytes: Buffer.byteLength(slice, 'utf8') };
+            });
+          };
+
+          const hasContent = (text: string | undefined): boolean => text !== undefined && text.trim() !== '';
+
+          type Snapshot = { tree: Tree; files: LoadedDoc[]; total: number; claudeMds: Map<string, Entry>; rootText: string | undefined; agentsMd: boolean };
+
+          const snapshot = (sha: string, parse: Parse): Snapshot => {
+            const tree = treeAt(sha);
+            const files = loadAgentDocs(tree, parse);
+            const rootText = loadRoot(tree, 'AGENTS.md')?.text;
+            return {
+              tree,
+              files,
+              total: files.reduce((sum, file) => sum + file.bytes, 0),
+              claudeMds: new Map([...tree].filter(([path]) => CLAUDE_MD.test(path)).sort(([a], [b]) => (a < b ? -1 : 1))),
+              rootText,
+              agentsMd: hasContent(rootText),
+            };
+          };
+
+          // file names and headings come from the PR. Escaping stops markdown and HTML, but GitHub decodes &#64; and &#35;
+          // before it looks for @mentions and issue numbers: only the <code> element in code() stops those, so never use
+          // html() without it. A zero-width space breaks the URL and www. triggers, a space replaces control and
+          // text direction characters
+          const html = (text: string): string =>
+            text
+              .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/:\/\//g, ':\u200b//')
+              .replace(/(www)\./gi, '$1\u200b.')
+              .replace(/[@`*_[\]\\|"#~]/g, (char) => `&#${char.charCodeAt(0)};`);
+          const code = (path: string): string => {
+            const chars = [...path];
+            const half = MAX_PATH_CHARS / 2;
+            return `<code>${html(chars.length > MAX_PATH_CHARS ? `${chars.slice(0, half).join('')}…${chars.slice(-half).join('')}` : path)}</code>`;
+          };
+          const list = (items: string[]): string => {
+            const shown: string[] = [];
+            let size = 0;
+            for (const item of items.slice(0, MAX_LISTED)) {
+              size += Buffer.byteLength(item, 'utf8') + 2;
+              if (size > MAX_LIST_BYTES && shown.length > 0) break;
+              shown.push(item);
+            }
+            const rest = items.length - shown.length;
+            return shown.join(', ') + (rest > 0 ? ` and ${rest.toLocaleString('en-US')} more` : '');
+          };
+          const bytes = (count: number): string => `${count.toLocaleString('en-US')} B`;
+
+          const budgetFor = (repo: string): number => {
+            const overrides = JSON.parse(process.env.BUDGET_OVERRIDES ?? '{}') as Record<string, unknown>;
+            const value = overrides[repo];
+            return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : DEFAULT_BUDGET;
+          };
+
+          const softLimit = (budget: number): number => Math.round((budget * 7500) / DEFAULT_BUDGET);
+
+          type Result = { status: 'findings' | 'note' | 'clean'; body: string; summary: string; summaryNotes: string };
+
+          const check = (parse: Parse): Result => {
+            // HEAD_SHA is the PR merge commit: its first parent is the base tip it was merged onto
+            const headSha = process.env.HEAD_SHA ?? 'HEAD';
+            const base = snapshot(`${headSha}^1`, parse);
+            const head = snapshot(headSha, parse);
+            const budget = budgetFor(process.env.REPO ?? '');
+            const grows = head.total > base.total;
+            const findings: string[] = [];
+            const notes: string[] = [];
+            const summaryNotes: string[] = [];
+            // a moved CLAUDE.md, identical or one git pairs as an edited rename, is not new, but one removal excuses only
+            // one addition; a moved link points somewhere new.
+            // Stubs share one blob, so beside an AGENTS.md a move also needs that AGENTS.md to have moved with it:
+            // otherwise the CLAUDE.md now shadows an AGENTS.md it did not shadow before. Each pair is diffed alone
+            // because git pairs identical copies arbitrarily; a fuzzy match there only counts when neither path has an
+            // exact match elsewhere in the full diff. Removals go to additions by maximum matching
+            // because a greedy pick can take the only removal another addition could use.
+            const sibling = (path: string): string => posix.join(posix.dirname(path), 'AGENTS.md');
+            const renames = new Map<string, boolean>();
+            type Rename = { score: number; from: string; to: string };
+            const renamesIn = (output: Buffer): Rename[] => {
+              const fields = output.toString('utf8').split('\0');
+              const found: Rename[] = [];
+              for (let at = 0; (fields[at] ?? '') !== ''; ) {
+                const status = fields[at] ?? '';
+                if (status.startsWith('R')) found.push({ score: Number(status.slice(1)), from: fields[at + 1] ?? '', to: fields[at + 2] ?? '' });
+                at += /^[RC]/.test(status) ? 3 : 2;
+              }
+              return found;
+            };
+            // a literal pathspec still matches the children of a directory that took the path, and those records
+            // can come before the rename, so every record is read; exact matches are taken from the whole diff
+            let exactMoves: Rename[] | undefined;
+            const exactElsewhere = (from: string, to: string): boolean => {
+              exactMoves ??= renamesIn(git(['diff', '--find-renames=100%', '--name-status', '-z', `${headSha}^1`, headSha])).filter(
+                (move) => move.score === 100,
+              );
+              return exactMoves.some((move) => move.from === from || move.to === to);
+            };
+            let moveDiffs = 0;
+            const diffPair = (from: string, to: string): Rename | undefined => {
+              moveDiffs += 1;
+              if (moveDiffs > MAX_MOVE_DIFFS) return undefined;
+              const output = git(['diff', '--find-renames', '--name-status', '-z', `${headSha}^1`, headSha, '--', `:(literal)${from}`, `:(literal)${to}`]);
+              return renamesIn(output).find((move) => move.from === from && move.to === to);
+            };
+            const agentsMoved = (from: string, to: string): boolean => {
+              if (!base.tree.has(from) || head.tree.has(from) || base.tree.has(to)) return false;
+              const key = `${from}\0${to}`;
+              if (!renames.has(key)) {
+                const pair = diffPair(from, to);
+                renames.set(key, pair !== undefined && (pair.score === 100 || !exactElsewhere(from, to)));
+              }
+              return renames.get(key) ?? false;
+            };
+            // git pairs edited copies by similarity across the whole diff, so a template copy can take a moved file's
+            // pairing; each pair is diffed alone, and matching runs in passes: moves that kept their AGENTS.md beside
+            // them, then identical files, then edited renames
+            const pairRenamed = (from: string, to: string): boolean => {
+              const key = `claude\0${from}\0${to}`;
+              if (!renames.has(key)) renames.set(key, diffPair(from, to) !== undefined);
+              return renames.get(key) ?? false;
+            };
+            const removed = [...base.claudeMds].filter(([path, entry]) => !head.claudeMds.has(path) && entry.mode !== SYMLINK);
+            const canMove = (from: string, to: string, pass: number): boolean => {
+              const beside = sibling(to);
+              const keptAgents = head.tree.has(beside) && (sibling(from) === beside || agentsMoved(sibling(from), beside));
+              if (head.tree.has(beside) && !keptAgents) return false;
+              if (pass === 0 && !keptAgents) return false;
+              const same = base.claudeMds.get(from)?.blob === head.claudeMds.get(to)?.blob;
+              return same || (pass !== 1 && pairRenamed(from, to));
+            };
+            const movedTo = new Map<string, string>();
+            // a package that moves mostly keeps its folder name, so trying that name first saves nearly all the diffs
+            const folder = (path: string): string => posix.basename(posix.dirname(path));
+            const candidates = (to: string): string[] => {
+              const paths = removed.map(([from]) => from);
+              return [...paths.filter((from) => folder(from) === folder(to)), ...paths.filter((from) => folder(from) !== folder(to))];
+            };
+            const claim = (to: string, tried: Set<string>, pass: number): boolean =>
+              candidates(to).some((from) => {
+                if (tried.has(from) || !canMove(from, to, pass)) return false;
+                tried.add(from);
+                const holder = movedTo.get(from);
+                if (holder !== undefined && !claim(holder, tried, pass)) return false;
+                movedTo.set(from, to);
+                return true;
+              });
+            const additions = [...head.claudeMds].filter(([path, entry]) => !base.claudeMds.has(path) && entry.mode !== SYMLINK);
+            // an augmenting claim never unmatches an addition, so a later pass keeps every earlier move
+            const tooManyFiles = removed.length > 0 && additions.length > 0 && Math.max(removed.length, additions.length) > MAX_MOVE_FILES;
+            for (const pass of tooManyFiles ? [] : [0, 1, 2]) {
+              for (const [to] of additions) if (![...movedTo.values()].includes(to)) claim(to, new Set(), pass);
+            }
+            const tooManyDiffs = moveDiffs > MAX_MOVE_DIFFS;
+            if (tooManyDiffs) movedTo.clear();
+            const moved = new Set(movedTo.values());
+            const isLinkToAgentsMd = (path: string, entry: Entry): boolean => {
+              if (entry.mode !== SYMLINK || step(path, blobText(entry)) !== sibling(path)) return false;
+              const resolved = followLinks(head.tree, sibling(path));
+              return resolved !== undefined && read(head.tree, resolved) !== undefined;
+            };
+            const newClaudeMds = [...head.claudeMds].filter(([path]) => !base.claudeMds.has(path) && !moved.has(path));
+            // for each CLAUDE.md, every AGENTS.md that is a link through it: deleting the CLAUDE.md would break those
+            const linksThrough = (tree: Tree): Map<string, string[]> => {
+              const found = new Map<string, string[]>();
+              const linked = [...tree].filter(([path, entry]) => entry.mode === SYMLINK && AGENTS_MD.test(path)).map(([path]) => path);
+              for (const agents of linked) {
+                const passed: string[] = [];
+                const resolved = realpath(tree, agents, passed);
+                if (resolved === undefined) continue;
+                for (const path of new Set([...passed, resolved])) {
+                  if (!CLAUDE_MD.test(path)) continue;
+                  const others = found.get(path) ?? [];
+                  found.set(path, agents === sibling(path) ? [agents, ...others] : [...others, agents]);
+                }
+              }
+              return found;
+            };
+            const headLinks = linksThrough(head.tree);
+            const baseLinks = linksThrough(base.tree);
+            const linksTo = (path: string): string[] => headLinks.get(path) ?? [];
+            const withLink = (path: string): string => {
+              const [first = '', ...more] = linksTo(path);
+              return `${code(path)} (${code(first)}${more.length > 0 ? ` and ${more.length} more are links` : ' is a link'} to it)`;
+            };
+            const replaceLink = (paths: string[]): string =>
+              'Agent instructions belong in `AGENTS.md` itself, but deleting the `CLAUDE.md` first would break that link: ' +
+              'replace the link with the content, then delete the `CLAUDE.md`.' +
+              (paths.some((path) => linksTo(path).some((agents) => agents !== sibling(path)))
+                ? ' If the `CLAUDE.md` is in a different folder from the link, first copy its rules into an `AGENTS.md` in its own folder too.'
+                : '');
+            const newPaths = newClaudeMds.map(([path]) => path);
+            const linkedNew = newPaths.filter((path) => linksTo(path).length > 0);
+            const unlinked = newClaudeMds.filter(([path]) => !linkedNew.includes(path));
+            const links = unlinked.filter(([path, entry]) => isLinkToAgentsMd(path, entry)).map(([path]) => path);
+            const added = unlinked.filter(([path, entry]) => !isLinkToAgentsMd(path, entry)).map(([path]) => path);
+            if (links.length > 0) {
+              findings.push(
+                `- This PR adds ${list(links.map(code))}, a link to the \`AGENTS.md\` beside it. No \`CLAUDE.md\` ` +
+                  'belongs in the repo, a link included: Claude Code reads that `AGENTS.md` without it. Delete the link.',
+              );
+            }
+            if (added.length > 0) {
+              findings.push(
+                `- This PR adds ${list(added.map(code))}. Agent instructions belong in \`AGENTS.md\`, which Claude Code ` +
+                  'and the other coding agents read. A `CLAUDE.md` beside an `AGENTS.md` makes Claude Code skip that ' +
+                  '`AGENTS.md`. Move any content into an `AGENTS.md` in the same directory, then delete the `CLAUDE.md`.',
+              );
+            }
+            if (linkedNew.length > 0) findings.push(`- This PR adds ${list(linkedNew.map(withLink))}. ${replaceLink(linkedNew)}`);
+            if (tooManyFiles || tooManyDiffs) {
+              const reason = tooManyFiles
+                ? `More than ${MAX_MOVE_FILES} \`CLAUDE.md\` files were added or removed`
+                : 'Too many `CLAUDE.md` files were moved and edited at once';
+              findings.push(`- ${reason}, so moves were not matched: a moved file is listed as added.`);
+            }
+
+            // how far a CLAUDE.md defers to the AGENTS.md beside it: 2 nothing else, 1 an import among other rules, 0 not
+            const deference = (path: string, entry: Entry): number => {
+              const text = blobText(entry);
+              if (entry.mode === SYMLINK) return step(path, text) === sibling(path) ? 2 : 0;
+              if (POINTER.test(text.trim())) return 2;
+              return importsIn(parse(text)).some((token) => resolveImport(path, token) === sibling(path)) ? 1 : 0;
+            };
+            const movedFrom = new Map([...movedTo].map(([from, to]) => [to, from]));
+            const textAt = (tree: Tree, path: string): string | undefined => {
+              const resolved = realpath(tree, path);
+              return resolved === undefined ? undefined : read(tree, resolved);
+            };
+            // links of a moved CLAUDE.md move with it, so their paths cannot be compared
+            const newLink = (path: string): string | undefined => {
+              const before = baseLinks.get(movedFrom.get(path) ?? path) ?? [];
+              return movedFrom.has(path) && before.length > 0 ? undefined : linksTo(path).find((agents) => !before.includes(agents));
+            };
+            // a typo fix, a reflow, a new link target or a pointer can add bytes without adding a rule
+            const gainsRule = (was: string, now: string): boolean => {
+              const words = (text: string): string[] =>
+                text
+                  .split('\n')
+                  .filter((line) => !POINTER.test(line.trim()))
+                  .join('\n')
+                  .replace(/https?:\/\/\S+/g, ' ')
+                  .toLowerCase()
+                  .match(/[\p{L}\p{N}]+/gu) ?? [];
+              const known = new Map<string, number>();
+              for (const word of words(was)) known.set(word, (known.get(word) ?? 0) + 1);
+              const fresh = words(now).filter((word) => {
+                const left = known.get(word) ?? 0;
+                known.set(word, left - 1);
+                return left <= 0;
+              });
+              return fresh.length >= MIN_NEW_WORDS;
+            };
+            const overwritten: string[] = [];
+            const shadowing: string[] = [];
+            const linkedNow: string[] = [];
+            const grown: string[] = [];
+            const remaining: string[] = [];
+            const remainingLinked: string[] = [];
+            for (const [path, entry] of head.claudeMds) {
+              if (newPaths.includes(path)) continue;
+              const before = movedFrom.get(path) ?? path;
+              const was = base.claudeMds.get(before);
+              const changed = was !== undefined && (was.blob !== entry.blob || was.mode !== entry.mode);
+              const textWas = changed ? (textAt(base.tree, before) ?? '') : '';
+              const textNow = changed ? (textAt(head.tree, path) ?? '') : '';
+              const extra = Buffer.byteLength(textNow) - Buffer.byteLength(textWas);
+              const agentsBefore = (): string | undefined => (baseLinks.get(before) ?? []).includes(sibling(before)) ? undefined : textAt(base.tree, sibling(before));
+              if (newLink(path) !== undefined) linkedNow.push(path);
+              else if (linksTo(path).length > 0) remainingLinked.push(path);
+              else if (changed && deference(path, entry) < deference(before, was)) overwritten.push(path);
+              else if (
+                hasContent(textAt(head.tree, sibling(path))) &&
+                !hasContent(agentsBefore()) &&
+                deference(path, entry) === 0
+              ) shadowing.push(path);
+              else if (extra > 0 && gainsRule(textWas, textNow) && deference(path, entry) < 2) grown.push(`${code(path)} (+${bytes(extra)})`);
+              else remaining.push(path);
+            }
+            if (overwritten.length > 0) {
+              findings.push(
+                `- This PR turns ${list(overwritten.map(code))} from a pointer to the \`AGENTS.md\` beside it into separate ` +
+                  'instructions, so Claude Code and the other coding agents no longer read the same rules. Move the content into the ' +
+                  '`AGENTS.md` in the same directory, then delete the `CLAUDE.md`.',
+              );
+            }
+            if (shadowing.length > 0) {
+              findings.push(
+                `- This PR puts an \`AGENTS.md\` file beside ${list(shadowing.map(code))}. Claude Code skips an \`AGENTS.md\` that has a ` +
+                  '`CLAUDE.md` beside it. Move any content the `AGENTS.md` lacks into it, then delete the `CLAUDE.md`.',
+              );
+            }
+            if (linkedNow.length > 0) {
+              const made = linkedNow.map((path) => `${code(newLink(path) ?? '')} a link to ${code(path)}`);
+              findings.push(`- This PR makes ${list(made)}. ${replaceLink(linkedNow)}`);
+            }
+            if (grown.length > 0) {
+              findings.push(
+                `- This PR adds text to ${list(grown)}. Other coding agents do not read a \`CLAUDE.md\`. Move its rules into an ` +
+                  '`AGENTS.md` in the same folder (create it if needed), then delete the `CLAUDE.md`.',
+              );
+            }
+            const emptied = [...head.tree].filter(([path, entry]) => {
+              if (path === 'AGENTS.md' || !AGENTS_MD.test(path)) return false;
+              if (entry.mode !== SYMLINK && base.tree.get(path)?.blob === entry.blob) return false;
+              return hasContent(textAt(base.tree, path)) && !hasContent(textAt(head.tree, path));
+            });
+            if (emptied.length > 0) {
+              findings.push(
+                `- This PR leaves ${list(emptied.map(([path]) => code(path)))} empty or unreadable, so coding agents get no instructions there. ` +
+                  'Put the content back, or delete the file if its folder needs no instructions.',
+              );
+            }
+
+            const touched = [...new Set([...base.tree.keys(), ...head.tree.keys()])].some((path) => {
+              if (!AGENT_DOC.test(path)) return false;
+              const [was, now] = [base.tree.get(path), head.tree.get(path)];
+              return was?.blob !== now?.blob || was?.mode !== now?.mode;
+            });
+            const removedRoot = base.tree.has('AGENTS.md') && !head.tree.has('AGENTS.md');
+            if (!head.agentsMd) {
+              const link = readlink(head.tree, 'AGENTS.md');
+              const twin = [...head.tree.keys()].find((path) => /^agents\.md$/i.test(path));
+              const missing = 'This repo has no readable root `AGENTS.md`';
+              const contents = 'what the repo is and how to build and test it';
+              const [byThisPr, before, fix] =
+                head.rootText !== undefined
+                  ? ['This PR leaves the root `AGENTS.md` empty', `${missing}: the file is empty`, `Write in it ${contents}`]
+                  : link !== undefined
+                    ? [
+                        `This PR leaves the root \`AGENTS.md\` unreadable: it is a link to ${code(link)}, which does not lead to a file in this repo`,
+                        `${missing}: it is a link to ${code(link)}, which does not lead to a file in this repo`,
+                        'Point the link at a file in this repo, or replace it with one',
+                      ]
+                    : isDirectory(head.tree, 'AGENTS.md')
+                      ? [
+                          'This PR replaces the root `AGENTS.md` with a folder of that name',
+                          `${missing}: \`AGENTS.md\` is a folder`,
+                          `Rename the folder and add a file named \`AGENTS.md\` with ${contents}`,
+                        ]
+                      : twin !== undefined
+                        ? [
+                            `This PR leaves the root \`AGENTS.md\` under the name ${code(twin)}, and names are case-sensitive`,
+                            `${missing}: the file is named ${code(twin)}, and names are case-sensitive`,
+                            `Rename it: \`git mv ${twin} AGENTS.md\``,
+                          ]
+                        : ['This PR deletes the root `AGENTS.md`', missing, removedRoot ? 'Restore it' : `Add one with ${contents}`];
+              const broken = base.agentsMd || removedRoot;
+              (broken || touched ? findings : summaryNotes).push(
+                `- ${broken ? byThisPr : before}. It is the file every coding agent reads first. ${fix}.`,
+              );
+            } else if (TEMPLATE_MARKER.test(head.rootText ?? '')) {
+              const line =
+                'the root `AGENTS.md` is still the unedited template: it holds the `ai-readiness:template` marker line. ' +
+                'Adapt the file to this repo, then delete that line.';
+              if (head.rootText === base.rootText) summaryNotes.push(`- Note: ${line}`);
+              else findings.push(`- After this PR ${line}`);
+            }
+            const counted =
+              head.files.length > 1
+                ? ` Counted: ${list(
+                    head.files.map((file) => `${code(file.path)} ${bytes(file.bytes)}${file.depth > 0 ? ' (imported)' : ''}`),
+                  )}.`
+                : '';
+            if (head.total > budget && grows) {
+              const largest = head.files
+                .flatMap((file) => sectionsOf(file, parse))
+                .sort((a, b) => b.bytes - a.bytes)
+                .slice(0, 3)
+                .map((s) => `  - ${code(s.path)}${s.heading === '' ? ' (top of file)' : ` › ${code(s.heading)}`}: ${bytes(s.bytes)}`);
+              findings.push(
+                `- The agent docs that load into every session grow from ${bytes(base.total)} to ${bytes(head.total)}: ` +
+                  `${bytes(head.total - budget)} over this repo's ${bytes(budget)} budget.${counted} Largest sections:\n` +
+                  `${largest.join('\n')}\n\n` +
+                  '  Move whole situational sections into `docs/agents/<topic>.md` and leave the heading with one line ' +
+                  'saying when to read it. Name that doc by path without `@`: an `@path` import loads into every session too. ' +
+                  `[How the budget is counted](${process.env.GUIDE_URL ?? ''}).`,
+              );
+            }
+            const legacy = touched ? notes : summaryNotes;
+            if (remaining.length > 0) {
+              legacy.push(
+                `- Note: this repo still has ${list(remaining.map(code))}. No \`CLAUDE.md\` belongs in the repo: ` +
+                  'move any content into an `AGENTS.md` in the same folder (create it if needed) and delete the file.',
+              );
+            }
+            if (remainingLinked.length > 0) {
+              legacy.push(`- Note: this repo still has ${list(remainingLinked.map(withLink))}. ${replaceLink(remainingLinked)}`);
+            }
+            const title = '### Agent docs check';
+            const advisory = 'This check is advisory and does not block the merge.';
+            const summary = `${bytes(head.total)} at head, ${bytes(base.total)} at base, budget ${bytes(budget)}`;
+            if (head.total <= budget && head.total > softLimit(budget) && grows) {
+              notes.push(
+                `- Note: the agent docs that load into every session grow to ${bytes(head.total)}, ` +
+                  `${bytes(budget - head.total)} left of this repo's ${bytes(budget)} budget.${counted}`,
+              );
+            }
+            const contactName = [...(process.env.FEEDBACK_CONTACT ?? '').replace(/\s+/g, ' ').trim()].slice(0, MAX_CONTACT_CHARS).join('');
+            const contact = contactName === '' ? '' : `\n\nWrong or unclear? Tell ${contactName}.`;
+            const listed = [...findings, ...notes];
+            if (listed.length > 0) {
+              const status = findings.length > 0 ? 'findings' : 'note';
+              return { status, body: `${title}\n\n${listed.join('\n')}\n\n${advisory}${contact}`, summary, summaryNotes: summaryNotes.join('\n') };
+            }
+            return {
+              status: 'clean',
+              body:
+                `${title}\n\nResolved: no new \`CLAUDE.md\`, ${head.agentsMd ? 'the root `AGENTS.md` is in place, ' : ''}and the agent docs ` +
+                `(${bytes(head.total)}) are ${head.total <= budget ? 'within' : 'no larger than at base, though still over'} ` +
+                `this repo's ${bytes(budget)} budget.${contact}`,
+              summary,
+              summaryNotes: summaryNotes.join('\n'),
+            };
+          };
+
+          const { fromMarkdown } = (await import('mdast-util-from-markdown')) as { fromMarkdown: Parse };
+          const [mode, arg] = process.argv.slice(2);
+          if (mode === 'count') {
+            const files = loadAgentDocs(treeAt(arg ?? 'HEAD'), fromMarkdown);
+            const total = files.reduce((sum, file) => sum + file.bytes, 0);
+            process.stdout.write(`${JSON.stringify({ total, files: files.map(({ text: _text, ...file }) => file) })}\n`);
+          } else {
+            writeFileSync(arg ?? 'result.json', JSON.stringify(check(fromMarkdown)));
+          }
+          GUARD_TS
+          (cd "$guard" && npm ci --no-audit --no-fund --ignore-scripts > /dev/null)
+          node "$guard/guard.ts" check "$guard/result.json"
+          echo "result=$guard/result.json" >> "$GITHUB_OUTPUT"
+
+      # a failed count posts nothing: no "Resolved" from a check that could not read the docs
+      - name: Report a failed count
+        if: steps.count.outcome != 'success'
+        run: echo "::error::Agent docs guard could not count the agent docs; no comment was posted or changed."
+
+      - name: Comment on the PR
+        if: steps.count.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RESULT: ${{ steps.count.outputs.result }}
+        run: |
+          set -euo pipefail
+          { read -r status; read -r summary; } < <(jq -r '.status, .summary' "$RESULT")
+          # the body goes to the API as a file: a long comment overflows a command-line argument
+          payload="$RUNNER_TEMP/agent-docs-comment.json"
+          jq --arg marker "$MARKER" '{ body: ($marker + "\n" + .body) }' "$RESULT" > "$payload"
+          printf 'Agent docs: %s (%s)\n' "$summary" "$status"
+
+          # "Resolved" belongs only in a comment that replaces a warning
+          if [[ "$status" == clean ]]; then
+            printf '### Agent docs check\n\nNo findings: %s.\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          else
+            jq -r .body "$payload" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          jq -r '.summaryNotes // "" | select(. != "") | "\nNot in the PR comment:\n\n" + .' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
+
+          # only our own comment: anyone can paste the marker into theirs
+          existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments" |
+            jq -rs --arg marker "$MARKER" \
+              'add // [] | map(select(.user.login == "github-actions[bot]" and (.body | startswith($marker)))) | last | .id // empty')
+
+          if [[ "$status" == clean && -z "$existing" ]]; then
+            printf 'No findings.\n'
+            exit 0
+          fi
+          [[ "$status" != findings ]] || printf '::warning::Agent docs check has findings; see the job summary.\n'
+
+          if [[ -n "$existing" ]]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$existing" --input "$payload" > /dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" --input "$payload" > /dev/null
+          fi

@@ -1,0 +1,43 @@
+name: Agent docs guard tests
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/agent-docs-guard*.yaml
+      - tests/agent-docs-guard/**
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/agent-docs-guard*.yaml
+      - tests/agent-docs-guard/**
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: shellcheck
+        run: shellcheck -x -S style tests/agent-docs-guard/*.sh
+
+      - name: actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint" .github/workflows/agent-docs-guard*.yaml
+
+      - name: Parity with the ai-readiness scorer
+        run: bash tests/agent-docs-guard/test-parity.sh
+
+      - name: Verdicts and comments
+        run: bash tests/agent-docs-guard/test-check.sh
